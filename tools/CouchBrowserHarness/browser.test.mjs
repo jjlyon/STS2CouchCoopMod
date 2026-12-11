@@ -9,12 +9,21 @@ test('two phone contexts drive the real frontend through lobby, combat, and priv
     const ready = new Set();
     const commands = [];
     const slots = [{ slot: 0, claimed: true, character_id: 'Ironclad' }, { slot: 1, claimed: false }];
-    const card = { name: 'Strike', type: 'Attack', cost: 1, description: 'Deal 6 damage.',
+    const card = { id: 'STRIKE_IRONCLAD', name: 'Strike', type: 'Attack', cost: 1, description: 'Deal 6 damage.',
         can_play: true, target_type: 'AnyEnemy', card_instance_id: 41 };
     const send = (slot, data) => sockets[slot].send(JSON.stringify(data));
     const state = (slot, state) => send(slot, { type: 'state', state });
     const both = fn => [0, 1].forEach(fn);
-    const map = slot => state(slot, { state_type: 'map', map: { next_options: [{ type: 'monster', index: 0 }] } });
+    const map = slot => state(slot, { state_type: 'map', map: {
+        visited: [{ col: 1, row: 0 }],
+        next_options: [{ col: 0, row: 1, type: 'monster', index: 0 }],
+        nodes: [
+            { col: 1, row: 0, type: 'ancient', children: [[0, 1]] },
+            { col: 0, row: 1, type: 'monster', children: [[1, 2]] },
+            { col: 2, row: 1, type: 'shop', children: [] },
+            { col: 1, row: 2, type: 'rest_site', children: [] },
+        ],
+    } });
     const votes = new Set();
     const proceeded = new Set();
     let resumeRequests = 0;
@@ -25,7 +34,8 @@ test('two phone contexts drive the real frontend through lobby, combat, and priv
     const combat = slot => state(slot, { state_type: 'monster', run: { floor: 1 },
         player: { hp: 75, max_hp: 75, gold: 0, energy: slot === 0 && struck ? 2 : 3, max_energy: 3,
             can_end_turn: !ready.has(slot), is_ready_to_end_turn: ready.has(slot), hand: slot === 0 && !struck ? [card] : [] },
-        battle: { enemies: [{ name: 'Test Beetle', entity_id: 'BEETLE_0', hp: struck ? 6 : 12, max_hp: 12 }] } });
+        battle: { enemies: [{ name: 'Test Beetle', entity_id: 'BEETLE_0', hp: struck ? 6 : 12, max_hp: 12,
+            intents: [{ type: 'Attack', label: '12' }], status: [{ id: 'STRENGTH_POWER', name: 'Strength', amount: 2 }] }] } });
     const rewards = (slot, claimed = false) => state(slot, { state_type: 'rewards',
         rewards: { can_proceed: claimed, items: claimed ? [] : [{ index: 0, gold_amount: 12 + slot }] } });
     const cardReward = (slot, choiceId, name) => state(slot, { state_type: 'card_reward', card_reward: {
@@ -40,6 +50,8 @@ test('two phone contexts drive the real frontend through lobby, combat, and priv
     const fixture = slot => async page => {
         await page.route('http://fixture.local/**', async route => {
             const file = new URL(route.request().url()).pathname.slice(1) || 'index.html';
+            if (['art/card/strike_ironclad', 'art/enemy/beetle', 'art/intent/attack-3', 'art/power/strength_power'].includes(file)) return route.fulfill({ contentType: 'image/svg+xml',
+                body: '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect width="2" height="2" fill="red"/></svg>' });
             const mime = { 'index.html': 'text/html', 'app.js': 'text/javascript', 'styles.css': 'text/css' }[file];
             if (!mime) return route.abort();
             return route.fulfill({ contentType: mime, body: await readFile(new URL(`../../CouchCoopModCode/Web/${file}`, import.meta.url)) });
@@ -119,14 +131,40 @@ test('two phone contexts drive the real frontend through lobby, combat, and priv
         const stale = await guest.execute({ op: 'click', revision: g.revision, ref: 1 });
         assert.equal(stale.status, 'stale');
         g = await until(guest, view => view.screen === 'Choose Your Path');
+        // Missing art leaves the original map marker and action intact.
+        await host.page.locator('.map-art').waitFor({ state: 'detached' });
+        await host.page.locator('.map-cell .map-fallback').filter({ hasText: /^M$/ }).waitFor();
+        assert.equal(await host.page.locator('.map-links path').count(), 2);
+        assert.equal(await host.page.locator('.map-links path.available').count(), 1);
+        assert.ok(await host.page.getByRole('button', { name: 'Shop', exact: true }).isDisabled());
         await click(host, h, /Monster/);
         await click(guest, g, /Monster/);
         h = await until(host, view => !!find(view, /Deal 6 damage/));
+        assert.equal(await host.page.locator('.card-portrait').evaluate(async img => {
+            await img.decode();
+            return img.naturalWidth;
+        }), 2);
+        assert.match(await host.page.locator('.card.attack').evaluate(card => getComputedStyle(card).backgroundImage), /\/art\/frame\/attack/);
+        assert.ok(await host.page.locator('.card.attack').evaluate(card => {
+            const frame = card.getBoundingClientRect();
+            const ribbon = card.querySelector('.card-heading').getBoundingClientRect();
+            const trim = card.querySelector('.card-artwork');
+            return ribbon.left < frame.left && ribbon.right > frame.right
+                && ribbon.top - frame.top < frame.width * .02
+                && trim.getBoundingClientRect().width > frame.width * .90
+                && getComputedStyle(trim).backgroundColor === 'rgba(0, 0, 0, 0)';
+        }));
         assert.equal(find(h, /Test Beetle/).enabled, false);
+        assert.equal(await host.page.locator('.enemy img').evaluateAll(async images => {
+            await Promise.all(images.map(img => img.decode()));
+            return images.filter(img => img.naturalWidth > 0).length;
+        }), 3);
+        assert.match(await host.page.locator('.hp-fill').evaluate(bar => getComputedStyle(bar).backgroundImage), /^linear-gradient/);
         await click(host, h, /Strike/);
         h = await until(host, view => /Choose an enemy for Strike/.test(view.content));
         await click(host, h, /Test Beetle/, 'tap');
         h = await until(host, view => /6\/12/.test(view.content));
+        assert.equal(await host.page.locator('.hp-fill').evaluate(bar => bar.style.width), '50%');
         assert.equal(find(h, /Strike/), undefined);
         assert.ok(commands.some(msg => msg.action === 'play_card' && msg.card_instance_id === 41 && msg.target === 'BEETLE_0'));
         await click(host, h, /^End Turn$/);

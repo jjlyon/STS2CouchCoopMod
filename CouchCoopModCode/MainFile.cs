@@ -72,6 +72,7 @@ public partial class MainFile : Node
 
     public override void _Process(double delta)
     {
+        _server?.ProcessPhoneArt(this);
         // Phone requests arrive off-thread; only mutate Godot nodes here.
         var requestedQrVisibility = Interlocked.Exchange(ref _requestedQrVisibility, -1);
         if (requestedQrVisibility >= 0)

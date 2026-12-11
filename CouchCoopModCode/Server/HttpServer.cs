@@ -13,6 +13,7 @@ public class HttpServer
     private readonly WebSocketHandler _wsHandler;
     private readonly Action<bool> _requestQrVisibility;
     private readonly GameStateProxy _proxy = new();
+    private readonly PhoneArt _phoneArt = new();
     private CancellationTokenSource? _cts;
     private bool _couchSessionInitialized;
     private string? _hostSessionId;
@@ -29,6 +30,8 @@ public class HttpServer
     }
 
     public bool IsPubliclyReachable { get; private set; }
+
+    internal void ProcessPhoneArt(Godot.Node owner) => _phoneArt.Process(owner);
 
     public void Start()
     {
@@ -181,6 +184,11 @@ public class HttpServer
         }
 
         var path = context.Request.Url?.AbsolutePath ?? "/";
+        if (path.StartsWith("/art/", StringComparison.Ordinal))
+        {
+            await ServePhoneArt(context, path[5..], ct);
+            return;
+        }
         var (content, contentType) = path switch
         {
             "/" or "/index.html" => (LoadResource("index.html"), "text/html"),
@@ -201,6 +209,45 @@ public class HttpServer
         context.Response.ContentLength64 = bytes.Length;
         await context.Response.OutputStream.WriteAsync(bytes, ct);
         context.Response.Close();
+    }
+
+    private async Task ServePhoneArt(HttpListenerContext context, string key, CancellationToken ct)
+    {
+        var response = context.Response;
+        try
+        {
+            if (context.Request.HttpMethod is not ("GET" or "HEAD"))
+            {
+                response.StatusCode = 405;
+                response.Headers["Allow"] = "GET, HEAD";
+                return;
+            }
+
+            var request = _phoneArt.Request(key);
+            if (request == null)
+            {
+                response.StatusCode = 503;
+                return;
+            }
+
+            var asset = await request.WaitAsync(ct);
+            response.Headers["Cache-Control"] = key.StartsWith("enemy/", StringComparison.Ordinal)
+                ? "no-store" : "private, max-age=3600";
+            if (asset == null)
+            {
+                response.StatusCode = 404;
+                return;
+            }
+
+            response.ContentType = asset.ContentType;
+            response.ContentLength64 = asset.Bytes.Length;
+            if (context.Request.HttpMethod == "GET") await response.OutputStream.WriteAsync(asset.Bytes, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (HttpListenerException) { } // Browser navigated away while loading decoration.
+        catch (IOException) { }
+        catch (ObjectDisposedException) { }
+        finally { response.Close(); }
     }
 
     private static string? LoadResource(string filename)

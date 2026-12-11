@@ -257,6 +257,7 @@ function render() {
         return;
     }
     if (!state) return;
+    document.getElementById('game').dataset.scene = state.state_type;
     const prompt = state[state.state_type];
     if (prompt?.remote_choice) renderedChoiceId = prompt.choice_id;
     renderStatusBar();
@@ -321,6 +322,7 @@ function canShowCouchResume() {
 function renderCouchLobby() {
     const game = document.getElementById('game');
     if (game.style.display === 'none') return;
+    game.dataset.scene = 'lobby';
     renderStatusBar();
     const slots = getVisibleLobbySlots();
     const currentSlot = session?.player_slot;
@@ -356,6 +358,7 @@ function renderCouchLobby() {
                     <button class="character-pick ${selectedCharacterId === c.id ? 'active' : ''} ${c.locked ? 'locked' : ''}"
                         ${c.locked ? 'disabled' : ''}
                         onclick="selectLobbyCharacter('${attr(c.id)}')">
+                        ${art('character', c.id, 'character-art')}
                         <strong>${escapeHtml(c.name || c.id)}</strong>
                         <span>${escapeHtml(characterSubtitle(c))}</span>
                     </button>
@@ -521,6 +524,28 @@ function startCouchRun() {
     send(message);
 }
 
+// Art is decorative: existing labels, state and control bindings stand on their own.
+function art(group, id, cssClass = 'ui-art') {
+    const key = String(id ?? '').toLowerCase();
+    if (!/^[a-z0-9_]+(?:-[a-z0-9_]+)*$/.test(key)) return '';
+    return `<img class="phone-art ${cssClass}" src="/art/${group}/${key}" alt="" decoding="async" draggable="false">`;
+}
+
+document.addEventListener('error', event => {
+    if (event.target instanceof HTMLImageElement && event.target.classList.contains('phone-art')) {
+        if (event.target.classList.contains('card-portrait') && !event.target.src.endsWith('/placeholder')) {
+            event.target.src = '/art/card/placeholder';
+        } else {
+            event.target.remove();
+        }
+    }
+}, true);
+
+document.addEventListener('load', event => {
+    if (event.target instanceof HTMLImageElement && event.target.classList.contains('map-art'))
+        event.target.classList.add('loaded');
+}, true);
+
 function renderStatusBar() {
     const p = state?.player;
     const bar = document.getElementById('status-bar');
@@ -535,18 +560,18 @@ function renderStatusBar() {
         return;
     }
 
-    const energy = p.energy !== undefined ? `<span class="energy">${escapeHtml(p.energy)}/${escapeHtml(p.max_energy)}</span>` : '';
-    const stars = p.stars !== undefined ? `<span class="stars">${escapeHtml(p.stars)} stars</span>` : '';
+    const energy = p.energy !== undefined ? `<span class="energy">${art('ui', 'energy')}${escapeHtml(p.energy)}/${escapeHtml(p.max_energy)}</span>` : '';
+    const stars = p.stars !== undefined ? `<span class="stars">${art('ui', 'star')}${escapeHtml(p.stars)} stars</span>` : '';
     const block = p.block ? `<span class="block">${escapeHtml(p.block)} BLK</span>` : '';
     bar.innerHTML = `
-        <span class="hp">${escapeHtml(p.hp)}/${escapeHtml(p.max_hp)} HP</span>
+        <span class="hp">${art('ui', 'heart')}${escapeHtml(p.hp)}/${escapeHtml(p.max_hp)} HP</span>
         ${energy}
         ${stars}
         ${block}
-        <span class="gold">${escapeHtml(p.gold)}g</span>
+        <span class="gold">${art('ui', 'gold')}${escapeHtml(p.gold)}g</span>
         ${connection}
         ${session?.player_slot !== undefined && session?.player_slot !== null ? `<span>P${Number(session.player_slot) + 1}</span>` : ''}
-        <span class="floor">F${escapeHtml(state.run?.floor || '?')}</span>
+        <span class="floor">${art('ui', 'floor')}F${escapeHtml(state.run?.floor || '?')}</span>
     `;
 }
 
@@ -596,7 +621,7 @@ function renderPotionsPanel(potions) {
         const potion = potions.find(p => p.slot === i);
         slots.push(potion ? `
             <details class="mini-panel potion-slot" data-panel-id="potion-${Number(potion.slot)}">
-                <summary>${escapeHtml(potion.name)} <span>${escapeHtml(potion.slot)}</span></summary>
+                <summary>${art('potion', potion.id)}${escapeHtml(potion.name)} <span>${escapeHtml(potion.slot)}</span></summary>
                 <div class="mini-desc">${escapeHtml(potion.description || '')}</div>
                 <div class="mini-actions">
                     <button class="mini-btn" ${potion.can_use === false || renderedChoiceId != null ? 'disabled' : ''} onclick="usePotion(${Number(potion.slot)})">Use</button>
@@ -618,7 +643,7 @@ function renderPilesPanel(piles) {
         <div class="panel-row">
             ${piles.map(p => `
                 <details class="mini-panel pile-panel" data-panel-id="pile-${attr(p.key)}">
-                    <summary>${escapeHtml(p.label)} <span>${escapeHtml(p.count)}</span></summary>
+                    <summary>${art('ui', 'deck')}${escapeHtml(p.label)} <span>${escapeHtml(p.count)}</span></summary>
                     ${renderPileCards(state.player?.[p.key] || [])}
                 </details>
             `).join('')}
@@ -632,7 +657,7 @@ function renderPileCards(cards) {
         <div class="pile-cards">
             ${cards.map(c => `
                 <div class="pile-card">
-                    <strong>${escapeHtml(c.name)}</strong>
+                    ${art('card', c.id, 'compact-art')}<strong>${escapeHtml(c.name)}</strong>
                     <span>${escapeHtml(c.cost ?? '?')}</span>
                     <p>${escapeHtml(c.description || '')}</p>
                 </div>
@@ -649,7 +674,7 @@ function renderRelicsPanel(relics) {
             <div class="relic-list">
                 ${relics.map(r => `
                     <div class="relic">
-                        <strong>${escapeHtml(r.name)}</strong>
+                        <strong>${art('relic', r.id)}${escapeHtml(r.name)}</strong>
                         ${r.counter !== null && r.counter !== undefined ? `<span>${escapeHtml(r.counter)}</span>` : ''}
                         <p>${escapeHtml(r.description || '')}</p>
                     </div>
@@ -690,8 +715,10 @@ function renderCombat() {
         selectedCardInstance = null;
     }
     const targeting = selectedPotion !== null ? state.player?.potions?.find(p => p.slot === selectedPotion) : hand[selectedCard];
+    const playerPowers = renderPowers(state.player?.status);
 
     const changed = setMainContent(`
+        ${playerPowers ? `<div class="player-powers" aria-label="Your status effects">${playerPowers}</div>` : ''}
         ${targeting ? `<div class="target-banner">Choose ${requiresPlayerTarget(targeting) ? 'a player' : 'an enemy'} for ${escapeHtml(targeting.name)}</div>` : ''}
         ${renderPlayerTargets(targeting)}
         <div class="enemies">
@@ -722,23 +749,42 @@ function renderCombat() {
 
 function renderEnemy(e) {
     const hpPct = e.max_hp ? Math.max(0, Math.min(100, Math.round((e.hp / e.max_hp) * 100))) : 0;
-    const intents = (e.intents || []).map(i => `<span class="intent intent-${attr(String(i.type || 'unknown').toLowerCase())}">${escapeHtml(i.label || i.type)}</span>`).join(' ');
-    const powers = (e.powers || e.status || []).map(p => `<span class="power">${escapeHtml(p.name)} ${escapeHtml(p.amount || '')}</span>`).join(' ');
+    const intents = (e.intents || []).map(renderIntent).join('');
+    const powers = renderPowers(e.powers || e.status);
+    const monsterId = e.monster_id || String(e.entity_id ?? '').replace(/_\d+$/, '');
     const targeting = selectedPotion !== null ? state.player?.potions?.find(p => p.slot === selectedPotion) : state.player?.hand?.[selectedCard];
     const targetable = requiresEnemyTarget(targeting) ? 'targetable' : '';
 
     return `
         <div class="enemy ${targetable}" data-combat-id="${attr(e.combat_id)}" data-entity-id="${attr(e.entity_id || e.combat_id)}">
             <div class="enemy-name">${escapeHtml(e.name)}</div>
-            <div class="enemy-intents">${intents}</div>
+            ${intents ? `<div class="enemy-intents">${intents}</div>` : ''}
+            ${art('enemy', monsterId, 'enemy-portrait')}
             <div class="hp-bar"><div class="hp-fill" style="width:${hpPct}%"></div></div>
             <div class="enemy-stats">
                 <span>${escapeHtml(e.hp)}/${escapeHtml(e.max_hp)}</span>
-                ${e.block ? `<span class="block">${escapeHtml(e.block)} BLK</span>` : ''}
+                ${e.block ? `<span class="block">${art('ui', 'block')}${escapeHtml(e.block)} BLK</span>` : ''}
             </div>
             ${powers ? `<div class="enemy-powers">${powers}</div>` : ''}
         </div>
     `;
+}
+
+function renderIntent(intent) {
+    const type = String(intent.type || 'unknown').toLowerCase();
+    let icon = type;
+    if (type === 'attack') {
+        const match = String(intent.label ?? '').match(/^(\d+)(?:\s*[x×]\s*(\d+))?/i);
+        const damage = match ? Number(match[1]) * Number(match[2] || 1) : 0;
+        icon = `attack-${damage >= 40 ? 5 : damage >= 20 ? 4 : damage >= 10 ? 3 : damage >= 5 ? 2 : 1}`;
+    } else if (type === 'deathblow') icon = 'attack-5';
+    else if (type === 'debuffstrong') icon = 'debuff';
+    else if (type === 'block') icon = 'defend';
+    return `<span class="intent intent-${attr(type)}" title="${attr(intent.title || intent.type)}">${type === 'hidden' ? '' : art('intent', icon)}${escapeHtml(intent.label || intent.type)}</span>`;
+}
+
+function renderPowers(powers) {
+    return (powers || []).map(p => `<span class="power">${art('power', p.id)}${escapeHtml(p.name)} ${escapeHtml(p.amount || '')}</span>`).join('');
 }
 
 function renderCard(c, index, options = {}) {
@@ -748,11 +794,21 @@ function renderCard(c, index, options = {}) {
 
     return `
         <div class="card ${selected} ${playable} ${attr(typeClass)}" data-index="${index}" data-instance-id="${attr(c.card_instance_id)}">
-            <div class="card-cost">${escapeHtml(c.cost ?? '?')}${c.star_cost ? ` / ${escapeHtml(c.star_cost)}*` : ''}</div>
-            <div class="card-name">${escapeHtml(c.name)}</div>
+            ${renderCardFace(c, true)}
             <div class="card-desc">${escapeHtml(c.description || '')}</div>
         </div>
     `;
+}
+
+function renderCardFace(c, showStars = false) {
+    const upgraded = c.is_upgraded ? ' upgraded' : '';
+    return `<div class="card-face">
+        <div class="card-heading">
+            <div class="card-cost">${escapeHtml(c.cost ?? '?')}${showStars && c.star_cost ? ` / ${escapeHtml(c.star_cost)}*` : ''}</div>
+            <div class="card-name${upgraded}">${escapeHtml(c.name)}</div>
+        </div>
+        <div class="card-artwork">${art('card', c.id || 'placeholder', 'card-portrait')}</div>
+    </div>`;
 }
 
 function selectCard(index, card) {
@@ -873,7 +929,7 @@ function renderMap() {
         <div class="choices">
             ${travelable.map((node, i) => `
                 <button class="btn choice" onclick="chooseMapNode(${Number(node.index ?? i)})">
-                    <span class="choice-icon">${escapeHtml(mapIcon(node.type))}</span>
+                    <span class="choice-icon">${mapIcon(node.type)}</span>
                     <span>${escapeHtml(titleCase(node.type))}</span>
                     ${node.leads_to?.length ? `<span class="lookahead">${escapeHtml(node.leads_to.map(n => titleCase(n.type)).join(' / '))}</span>` : ''}
                 </button>
@@ -886,48 +942,73 @@ function renderMap() {
 function renderMapBoard(nodes, travelable) {
     if (!nodes.length) return '';
     const travelKeyToIndex = new Map(travelable.map((n, i) => [`${n.col},${n.row}`, n.index ?? i]));
-    const visited = new Set((state.map?.visited || []).map(n => `${n.col},${n.row}`));
-    const byRow = new Map();
-    let maxCol = 0;
+    const visitedKeys = (state.map?.visited || []).map(n => `${n.col},${n.row}`);
+    const visited = new Set(visitedKeys);
+    const nextVisited = new Map(visitedKeys.slice(0, -1).map((key, i) => [key, visitedKeys[i + 1]]));
+    const points = new Map();
     for (const node of nodes) {
-        const row = Number(node.row ?? 0);
-        const col = Number(node.col ?? 0);
-        maxCol = Math.max(maxCol, col);
-        if (!byRow.has(row)) byRow.set(row, []);
-        byRow.get(row).push(node);
+        const { col, row } = node;
+        if (Number.isSafeInteger(row) && Number.isSafeInteger(col)) points.set(`${col},${row}`, { ...node });
     }
-    const rows = [...byRow.keys()].sort((a, b) => b - a);
+    const ordered = [...points.values()].sort((a, b) => b.row - a.row || a.col - b.col);
+    if (!ordered.length) return '';
+    const maxRow = ordered[0].row;
+    const minRow = ordered.at(-1).row;
+    const maxCol = Math.max(1, ...ordered.map(node => node.col));
+    const width = 360;
+    const inset = 34;
+    const rowSpacing = 54;
+    const height = (maxRow - minRow) * rowSpacing + inset * 2;
+    for (const node of ordered) {
+        // Keep the original lanes and floors, but give each ink stamp a stable offset.
+        const jitterX = ((node.col * 13 + node.row * 19) % 23) - 11;
+        const jitterY = ((node.col * 11 + node.row * 17) % 19) - 9;
+        node.x = inset + node.col / maxCol * (width - inset * 2) + jitterX;
+        node.y = inset + (maxRow - node.row) * rowSpacing + jitterY;
+    }
+
+    const paths = [];
+    for (const node of ordered) {
+        const key = `${node.col},${node.row}`;
+        for (const [col, row] of node.children || []) {
+            const childKey = `${col},${row}`;
+            const child = points.get(childKey);
+            if (!child) continue;
+            const midY = (node.y + child.y) / 2;
+            const gap = Math.sign(child.y - node.y) * 10;
+            const routeClass = nextVisited.get(key) === childKey ? 'traversed'
+                : visitedKeys.at(-1) === key && travelKeyToIndex.has(childKey) ? 'available' : '';
+            paths.push(`<path class="map-link ${routeClass}" d="M ${node.x} ${node.y + gap} C ${node.x} ${midY}, ${child.x} ${midY}, ${child.x} ${child.y - gap}"/>`);
+        }
+    }
     return `
-        <div class="map-board" style="--map-cols:${maxCol + 1}">
-            ${rows.map(row => `
-                <div class="map-row">
-                    ${Array.from({ length: maxCol + 1 }, (_, col) => {
-                        const node = (byRow.get(row) || []).find(n => Number(n.col ?? 0) === col);
-                        if (!node) return '<span class="map-cell empty"></span>';
-                        const key = `${node.col},${node.row}`;
-                        const index = travelKeyToIndex.get(key);
-                        const selectable = index !== undefined;
-                        return `
-                            <button class="map-cell ${selectable ? 'travelable' : ''} ${visited.has(key) ? 'visited' : ''}"
-                                ${selectable ? `onclick="chooseMapNode(${Number(index)})"` : 'disabled'}
-                                title="${attr(titleCase(node.type))}">
-                                ${escapeHtml(mapIcon(node.type))}
-                            </button>
-                        `;
-                    }).join('')}
-                </div>
-            `).join('')}
+        <div class="map-board" style="aspect-ratio:${width}/${height}">
+            <svg class="map-links" viewBox="0 0 ${width} ${height}" aria-hidden="true">${paths.join('')}</svg>
+            ${ordered.map(node => {
+                const key = `${node.col},${node.row}`;
+                const index = travelKeyToIndex.get(key);
+                const selectable = index !== undefined;
+                const label = attr(node.name || titleCase(node.type));
+                const cap = ['ancient', 'boss'].includes(String(node.type).toLowerCase()) ? ' map-cap' : '';
+                return `<button class="map-cell${cap}${selectable ? ' travelable' : ''}${visited.has(key) ? ' visited' : ''}"
+                    style="left:${node.x / width * 100}%;top:${node.y / height * 100}%"
+                    ${selectable ? `onclick="chooseMapNode(${Number(index)})"` : 'disabled'}
+                    title="${label}" aria-label="${label}">
+                    ${mapIcon(node.type)}
+                </button>`;
+            }).join('')}
         </div>
     `;
 }
 
 function mapIcon(type) {
     const icons = {
-        monster: 'M', elite: 'E', boss: 'B',
-        rest_site: 'R', shop: '$', event: '?',
-        treasure: 'T'
+        monster: ['monster', 'M'], elite: ['elite', 'E'], boss: ['elite', 'B'],
+        rest_site: ['rest', 'R'], shop: ['shop', '$'], event: ['unknown', '?'],
+        treasure: ['chest', 'T'], ancient: ['ancient', 'A'], unknown: ['unknown', '?']
     };
-    return icons[String(type || '').toLowerCase()] || '?';
+    const [id, label] = icons[String(type || '').toLowerCase()] || icons.unknown;
+    return `${art('map', id, 'map-art')}<span class="map-fallback">${label}</span>`;
 }
 
 function chooseMapNode(index) {
@@ -946,6 +1027,7 @@ function renderEvent() {
 
     setMainContent(`
         <div class="screen-title">${escapeHtml(evt.event_name || 'Event')}</div>
+        ${art('event', evt.event_id, 'event-art')}
         <div class="event-body">${escapeHtml(body)}</div>
         ${evt.waiting_for_all_players ? `<div class="notice">Waiting for the other players.</div>` : ''}
         ${evt.is_resolving ? '<div class="notice">Resolving your choice…</div>' :
@@ -954,7 +1036,7 @@ function renderEvent() {
             ${options.map(o => {
                 const disabled = o.is_locked || (o.is_proceed ? evt.waiting_for_all_players : evt.is_resolving || hasPrivateChoice);
                 return `
-                <button class="btn choice ${disabled ? 'disabled' : ''}"
+                <button class="btn choice event-choice ${disabled ? 'disabled' : ''}"
                     ${disabled ? 'disabled' : ''}
                     onclick="chooseEventOption(${Number(o.index)}, ${Number.isSafeInteger(evt.event_page_id) ? evt.event_page_id : 'null'})">
                     <span>${escapeHtml(o.title || o.description || `Option ${o.index}`)}</span>
@@ -989,7 +1071,7 @@ function renderRestSite() {
                 <button class="btn choice ${o.is_enabled === false ? 'disabled' : ''}"
                     ${o.is_enabled === false ? 'disabled' : ''}
                     onclick="send({action:'choose_rest_option',index:${Number(o.index)}})">
-                    <span>${escapeHtml(o.name || o.id)}</span>
+                    <span>${art('rest', o.id, 'choice-art')}${escapeHtml(o.name || o.id)}</span>
                     ${o.description ? `<span class="choice-desc">${escapeHtml(o.description)}</span>` : ''}
                 </button>
             `).join('')}
@@ -1012,7 +1094,7 @@ function renderRewards() {
         <div class="choices">
             ${rewards.map((r, i) => `
                 <button class="btn choice" ${rewardsState.is_resolving ? 'disabled' : ''} onclick="send({action:'claim_reward',index:${Number(r.index ?? i)}})">
-                    <span>${escapeHtml(rewardLabel(r))}</span>
+                    <span>${itemArt(r)}${escapeHtml(rewardLabel(r))}</span>
                     ${rewardDescription(r) ? `<span class="choice-desc">${escapeHtml(rewardDescription(r))}</span>` : ''}
                 </button>
             `).join('')}
@@ -1031,6 +1113,14 @@ function rewardLabel(r) {
 
 function rewardDescription(r) {
     return r.relic_description || r.potion_description || r.card_description || r.description || '';
+}
+
+function itemArt(item) {
+    if (item.card_id) return art('card', item.card_id, 'choice-art');
+    if (item.relic_id) return art('relic', item.relic_id, 'choice-art');
+    if (item.potion_id) return art('potion', item.potion_id, 'choice-art');
+    if (item.gold_amount) return art('ui', 'gold', 'choice-art');
+    return '';
 }
 
 // --- Card Reward ---
@@ -1064,8 +1154,7 @@ function renderCardReward() {
             ${cards.map((c, i) => `
                 <div class="card ${ready ? 'playable' : 'unplayable'} ${attr(String(c.type || '').toLowerCase())}" data-reward-choice="${choice}"
                     ${ready ? `onclick="submitCardReward(this, {action:'select_card_reward',card_index:${Number(c.index ?? i)}})"` : 'aria-disabled="true"'}>
-                    <div class="card-cost">${escapeHtml(c.cost ?? '?')}</div>
-                    <div class="card-name">${escapeHtml(c.name)}</div>
+                    ${renderCardFace(c)}
                     <div class="card-desc">${escapeHtml(c.description || '')}</div>
                 </div>
             `).join('')}
@@ -1101,7 +1190,7 @@ function renderShop(shop, title) {
                     <button class="btn choice ${disabled ? 'disabled' : ''}"
                         ${disabled ? 'disabled' : ''}
                         onclick="send({action:'shop_purchase',index:${Number(item.index ?? i)}})">
-                        <span>${escapeHtml(shopItemName(item))}${item.price !== undefined ? ` - ${escapeHtml(item.price)}g` : ''}</span>
+                        <span>${itemArt(item)}${escapeHtml(shopItemName(item))}${item.price !== undefined ? ` - ${escapeHtml(item.price)}g` : ''}</span>
                         ${shopItemDescription(item)}
                     </button>
                 `;
@@ -1154,8 +1243,7 @@ function renderHandSelect() {
         <div class="hand">
             ${cards.map((c, i) => `
                 <div class="card playable ${c.selected ? 'selected' : ''} ${attr(String(c.type || '').toLowerCase())}" onclick="selectHandPromptCard(${Number(c.index ?? i)})">
-                    <div class="card-cost">${escapeHtml(c.cost ?? '?')}</div>
-                    <div class="card-name">${escapeHtml(c.name)}</div>
+                    ${renderCardFace(c)}
                     ${c.sly_eligible ? '<div class="subtle-line">Sly: plays when discarded</div>' : ''}
                     <div class="card-desc">${escapeHtml(c.description || '')}</div>
                     ${renderPickerPreview(c.preview)}
@@ -1196,8 +1284,7 @@ function renderCardSelect() {
         <div class="hand">
             ${cards.map((c, i) => `
                 <div class="card playable ${c.selected ? 'selected' : ''} ${attr(String(c.type || '').toLowerCase())}" onclick="send({action:'select_card',index:${Number(c.index ?? i)}})">
-                    <div class="card-cost">${escapeHtml(c.cost ?? '?')}</div>
-                    <div class="card-name">${escapeHtml(c.name)}</div>
+                    ${renderCardFace(c)}
                     <div class="card-desc">${escapeHtml(c.description || '')}</div>
                     ${renderPickerPreview(c.preview)}
                 </div>
@@ -1244,7 +1331,7 @@ function renderBundleSelect() {
 function renderSmallCard(c) {
     return `
         <div class="small-card">
-            <strong>${escapeHtml(c.name)}</strong>
+            <strong>${art('card', c.id, 'compact-art')}${escapeHtml(c.name)}</strong>
             <p>${escapeHtml(c.description || '')}</p>
         </div>
     `;
@@ -1259,7 +1346,7 @@ function renderRelicSelect() {
         <div class="choices">
             ${relics.map((r, i) => `
                 <button class="btn choice relic-choice" onclick="send({action:'select_relic',index:${Number(r.index ?? i)}})">
-                    <span>${escapeHtml(r.name)}</span>
+                    <span>${art('relic', r.id, 'choice-art')}${escapeHtml(r.name)}</span>
                     <span class="choice-desc">${escapeHtml(r.rarity || '')}</span>
                     <span class="choice-desc">${escapeHtml(r.description || '')}</span>
                 </button>
@@ -1297,7 +1384,7 @@ function renderTreasure() {
         <div class="choices">
             ${relics.map((r, i) => `
                 <button class="btn choice relic-choice" onclick="send({action:'claim_treasure_relic',index:${Number(r.index ?? i)}})">
-                    <span>${escapeHtml(r.name)}</span>
+                    <span>${art('relic', r.id, 'choice-art')}${escapeHtml(r.name)}</span>
                     <span class="choice-desc">${escapeHtml(r.rarity || '')}</span>
                     <span class="choice-desc">${escapeHtml(r.description || '')}</span>
                 </button>
@@ -1409,6 +1496,7 @@ function renderCharacters(characters) {
         <div class="character-grid">
             ${characters.map(c => `
                 <button class="character-card ${c.locked ? 'locked' : ''}" ${c.locked ? 'disabled' : ''} onclick="menuSelect('${attr(c.id)}')">
+                    ${art('character', c.id, 'character-art')}
                     <strong>${escapeHtml(c.name || c.id)}</strong>
                     <span>${escapeHtml(c.hp)} HP / ${escapeHtml(c.gold)}g / ${escapeHtml(c.energy)} energy</span>
                     <p>${escapeHtml(c.description || '')}</p>
