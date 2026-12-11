@@ -784,7 +784,7 @@ function renderIntent(intent) {
 }
 
 function renderPowers(powers) {
-    return (powers || []).map(p => `<span class="power">${art('power', p.id)}${escapeHtml(p.name)} ${escapeHtml(p.amount || '')}</span>`).join('');
+    return (powers || []).map(p => `<span class="status-effect">${art('power', p.id)}${escapeHtml(p.name)} ${escapeHtml(p.amount || '')}</span>`).join('');
 }
 
 function renderCard(c, index, options = {}) {
@@ -793,11 +793,28 @@ function renderCard(c, index, options = {}) {
     const typeClass = String(c.type || '').toLowerCase();
 
     return `
-        <div class="card ${selected} ${playable} ${attr(typeClass)}" data-index="${index}" data-instance-id="${attr(c.card_instance_id)}">
+        <div class="card ${selected} ${playable} ${attr(typeClass)}" ${cardFrameStyle(c)} data-index="${index}" data-instance-id="${attr(c.card_instance_id)}">
             ${renderCardFace(c, true)}
             <div class="card-desc">${escapeHtml(c.description || '')}</div>
         </div>
     `;
+}
+
+function cardFrameStyle(card) {
+    const type = String(card.type || '').toLowerCase();
+    const shape = ['attack', 'power', 'quest'].includes(type) ? type : 'skill';
+    const colors = { colorless: '#696773', red: '#973e41', green: '#427452', blue: '#416b9b', pink: '#975676',
+        orange: '#aa6639', yellow: '#93773b', curse: '#53465e', quest: '#856448' };
+    const key = String(card.frame_palette || '').replace(/^card_frame_/, '');
+    const palette = Object.hasOwn(colors, key) ? key : 'colorless';
+    const rarityKey = String(card.rarity || '').toLowerCase();
+    const rarity = ['uncommon', 'rare', 'curse', 'status', 'event', 'quest', 'ancient'].includes(rarityKey) ? rarityKey : 'common';
+    const trim = shape === 'quest' ? 'skill' : shape;
+    const frame = rarity === 'ancient' ? 'ancient' : `${shape}/${palette}`;
+    // Keep in sync with the CSS fallbacks. Old URLs may still cache cropped images.
+    const artRevision = '?v=2';
+    const border = rarity === 'ancient' ? 'none' : `url('/art/portrait-border/${trim}/${rarity}${artRevision}')`;
+    return `data-rarity="${rarity}" style="--frame:url('/art/frame/${frame}${artRevision}');--frame-color:${colors[palette]};--card-banner:url('/art/card-banner/${rarity}${artRevision}');--portrait-border:${border}"`;
 }
 
 function renderCardFace(c, showStars = false) {
@@ -919,19 +936,27 @@ function discardPotion(slot) {
 function renderMap() {
     const map = state.map || {};
     const travelable = map.next_options || [];
+    const votesByPoint = new Map();
+    for (const vote of map.votes || []) {
+        if (vote.voted !== true || !Number.isInteger(vote.vote_col) || !Number.isInteger(vote.vote_row)) continue;
+        const key = `${vote.vote_col},${vote.vote_row}`;
+        if (!votesByPoint.has(key)) votesByPoint.set(key, []);
+        votesByPoint.get(key).push(vote);
+    }
     const bossNames = (map.bosses || []).map(b => b.name).filter(Boolean).join(' / ');
     const nodes = map.nodes || [];
 
     setMainContent(`
         <div class="screen-title">Choose Your Path</div>
         ${bossNames ? `<div class="subtle-line">Boss: ${escapeHtml(bossNames)}</div>` : ''}
-        ${renderMapBoard(nodes, travelable)}
+        ${renderMapBoard(nodes, travelable, votesByPoint)}
         <div class="choices">
             ${travelable.map((node, i) => `
                 <button class="btn choice" onclick="chooseMapNode(${Number(node.index ?? i)})">
                     <span class="choice-icon">${mapIcon(node.type)}</span>
                     <span>${escapeHtml(titleCase(node.type))}</span>
                     ${node.leads_to?.length ? `<span class="lookahead">${escapeHtml(node.leads_to.map(n => titleCase(n.type)).join(' / '))}</span>` : ''}
+                    ${renderVoteBadges(votesByPoint.get(`${node.col},${node.row}`))}
                 </button>
             `).join('')}
         </div>
@@ -939,7 +964,7 @@ function renderMap() {
     setActionBar('');
 }
 
-function renderMapBoard(nodes, travelable) {
+function renderMapBoard(nodes, travelable, votesByPoint) {
     if (!nodes.length) return '';
     const travelKeyToIndex = new Map(travelable.map((n, i) => [`${n.col},${n.row}`, n.index ?? i]));
     const visitedKeys = (state.map?.visited || []).map(n => `${n.col},${n.row}`);
@@ -988,13 +1013,16 @@ function renderMapBoard(nodes, travelable) {
                 const key = `${node.col},${node.row}`;
                 const index = travelKeyToIndex.get(key);
                 const selectable = index !== undefined;
-                const label = attr(node.name || titleCase(node.type));
+                const label = node.name || titleCase(node.type);
+                const votes = selectable ? votesByPoint.get(key) : null;
+                const voters = votes?.filter(isSlotVote).map(vote => `Player ${vote.slot + 1}`);
                 const cap = ['ancient', 'boss'].includes(String(node.type).toLowerCase()) ? ' map-cap' : '';
                 return `<button class="map-cell${cap}${selectable ? ' travelable' : ''}${visited.has(key) ? ' visited' : ''}"
                     style="left:${node.x / width * 100}%;top:${node.y / height * 100}%"
                     ${selectable ? `onclick="chooseMapNode(${Number(index)})"` : 'disabled'}
-                    title="${label}" aria-label="${label}">
+                    title="${attr(label)}" aria-label="${attr(voters?.length ? `${label}; votes: ${voters.join(', ')}` : label)}">
                     ${mapIcon(node.type)}
+                    ${renderVoteBadges(votes)}
                 </button>`;
             }).join('')}
         </div>
@@ -1004,7 +1032,7 @@ function renderMapBoard(nodes, travelable) {
 function mapIcon(type) {
     const icons = {
         monster: ['monster', 'M'], elite: ['elite', 'E'], boss: ['elite', 'B'],
-        rest_site: ['rest', 'R'], shop: ['shop', '$'], event: ['unknown', '?'],
+        restsite: ['rest', 'R'], rest_site: ['rest', 'R'], shop: ['shop', '$'], event: ['unknown', '?'],
         treasure: ['chest', 'T'], ancient: ['ancient', 'A'], unknown: ['unknown', '?']
     };
     const [id, label] = icons[String(type || '').toLowerCase()] || icons.unknown;
@@ -1013,6 +1041,21 @@ function mapIcon(type) {
 
 function chooseMapNode(index) {
     send({ action: 'choose_map_node', index });
+}
+
+function isSlotVote(vote) {
+    return Number.isInteger(vote.slot) && vote.slot >= 0 && vote.slot < 4;
+}
+
+function renderVoteBadges(votes) {
+    const voters = (votes || []).filter(isSlotVote).sort((a, b) => a.slot - b.slot);
+    if (!voters.length) return '';
+    return `<span class="vote-badges">${voters.map(vote => {
+        const mine = vote.slot === session?.player_slot;
+        const name = lobby?.slots?.find(slot => slot.slot === vote.slot)?.name;
+        const label = `Player ${vote.slot + 1}${name ? `: ${name}` : ''}${mine ? ' (you)' : ''}`;
+        return `<span class="vote-badge vote-player-${vote.slot + 1}${mine ? ' mine' : ''}" title="${attr(label)}">${art('character', vote.character_id, 'vote-art')}<span>P${vote.slot + 1}</span></span>`;
+    }).join('')}</span>`;
 }
 
 // --- Events ---
@@ -1042,6 +1085,7 @@ function renderEvent() {
                     <span>${escapeHtml(o.title || o.description || `Option ${o.index}`)}</span>
                     ${o.title && o.description ? `<span class="choice-desc">${escapeHtml(o.description)}</span>` : ''}
                     ${o.relic_name ? `<span class="choice-desc">${escapeHtml(o.relic_name)}: ${escapeHtml(o.relic_description || '')}</span>` : ''}
+                    ${evt.is_shared ? renderVoteBadges((evt.votes || []).filter(vote => vote.vote_option === o.index)) : ''}
                 </button>
             `; }).join('')}
         </div>
@@ -1152,7 +1196,7 @@ function renderCardReward() {
         ${ready ? '' : '<div class="notice">Resolving your card reward…</div>'}
         <div class="hand">
             ${cards.map((c, i) => `
-                <div class="card ${ready ? 'playable' : 'unplayable'} ${attr(String(c.type || '').toLowerCase())}" data-reward-choice="${choice}"
+                <div class="card ${ready ? 'playable' : 'unplayable'} ${attr(String(c.type || '').toLowerCase())}" ${cardFrameStyle(c)} data-reward-choice="${choice}"
                     ${ready ? `onclick="submitCardReward(this, {action:'select_card_reward',card_index:${Number(c.index ?? i)}})"` : 'aria-disabled="true"'}>
                     ${renderCardFace(c)}
                     <div class="card-desc">${escapeHtml(c.description || '')}</div>
@@ -1242,7 +1286,7 @@ function renderHandSelect() {
         ${selected.length ? `<div class="subtle-line">Selected: ${escapeHtml(selected.map(c => c.name).join(', '))}</div>` : ''}
         <div class="hand">
             ${cards.map((c, i) => `
-                <div class="card playable ${c.selected ? 'selected' : ''} ${attr(String(c.type || '').toLowerCase())}" onclick="selectHandPromptCard(${Number(c.index ?? i)})">
+                <div class="card playable ${c.selected ? 'selected' : ''} ${attr(String(c.type || '').toLowerCase())}" ${cardFrameStyle(c)} onclick="selectHandPromptCard(${Number(c.index ?? i)})">
                     ${renderCardFace(c)}
                     ${c.sly_eligible ? '<div class="subtle-line">Sly: plays when discarded</div>' : ''}
                     <div class="card-desc">${escapeHtml(c.description || '')}</div>
@@ -1283,7 +1327,7 @@ function renderCardSelect() {
         ${cs.preview_showing ? `<div class="subtle-line">Preview ready. Confirm or cancel.</div>` : ''}
         <div class="hand">
             ${cards.map((c, i) => `
-                <div class="card playable ${c.selected ? 'selected' : ''} ${attr(String(c.type || '').toLowerCase())}" onclick="send({action:'select_card',index:${Number(c.index ?? i)}})">
+                <div class="card playable ${c.selected ? 'selected' : ''} ${attr(String(c.type || '').toLowerCase())}" ${cardFrameStyle(c)} onclick="send({action:'select_card',index:${Number(c.index ?? i)}})">
                     ${renderCardFace(c)}
                     <div class="card-desc">${escapeHtml(c.description || '')}</div>
                     ${renderPickerPreview(c.preview)}
@@ -1377,6 +1421,7 @@ function renderPlayerSelect() {
 function renderTreasure() {
     const tr = state.treasure || {};
     const relics = tr.relics || [];
+    const bids = (tr.bids || []).filter(vote => vote.vote_received === true);
 
     setMainContent(`
         <div class="screen-title">Treasure</div>
@@ -1387,6 +1432,7 @@ function renderTreasure() {
                     <span>${art('relic', r.id, 'choice-art')}${escapeHtml(r.name)}</span>
                     <span class="choice-desc">${escapeHtml(r.rarity || '')}</span>
                     <span class="choice-desc">${escapeHtml(r.description || '')}</span>
+                    ${renderVoteBadges(bids.filter(vote => vote.relic_index === (r.vote_index ?? r.index ?? i)))}
                 </button>
             `).join('')}
         </div>

@@ -8,7 +8,7 @@ namespace CouchCoopMod.CouchCoopModCode.Server;
 internal sealed class PhoneArt
 {
     public sealed record Asset(byte[] Bytes, string ContentType);
-    private sealed record Source(string Path, int MaxSize);
+    private sealed record Source(string Path, int MaxSize, string? MaterialPath = null);
 
     private const int CacheLimit = 24 * 1024 * 1024;
     private readonly Dictionary<string, Source> _catalog = new(StringComparer.Ordinal);
@@ -19,7 +19,7 @@ internal sealed class PhoneArt
     private readonly object _gate = new();
     private int _cachedBytes;
     private Dictionary<string, MonsterModel>? _monsters;
-    private (string Key, SubViewport Viewport, ulong Frame)? _portrait;
+    private (string Key, SubViewport Viewport, ulong Frame, bool IsPortrait)? _render;
     private volatile bool _hidePortraits = true;
 
     // Build once on the game thread. ListDirectory sees imported/remapped resources in exported games.
@@ -48,11 +48,22 @@ internal sealed class PhoneArt
             ("statuscard", "status/intent_statuscard_05"), ("carddebuff", "card_debuff/intent_carddebuff_05"),
             ("unknown", "unknown/intent_unknown_05")
         }) Add($"intent/{key}", intents + file + ".png");
-        Add("ui/card-banner", ui + "card/card_banner.png", 280);
+        Add("frame/ancient", "images/compressed_ui/ancient_card_border.png", 512);
+        Add("card-banner/ancient", ui + "card/ancient_banner.png", 280);
+        foreach (var rarity in new[] { "common", "uncommon", "rare", "curse", "status", "event", "quest" })
+        {
+            var material = $"res://materials/cards/banners/card_banner_{rarity}_mat.tres";
+            _catalog.Add($"card-banner/{rarity}", new Source($"res://{ui}card/card_banner.png", 360, material));
+            foreach (var type in new[] { "attack", "skill", "power" })
+                _catalog.Add($"portrait-border/{type}/{rarity}", new Source($"res://{ui}card/card_portrait_border_{type}_s.png", 280, material));
+        }
         foreach (var type in new[] { "attack", "skill", "power", "quest" })
-            Add($"frame/{type}", ui + $"card/card_frame_{type}_s.png", 512);
-        foreach (var type in new[] { "attack", "skill", "power" })
-            Add($"portrait-border/{type}", ui + $"card/card_portrait_border_{type}_s.png", 280);
+        {
+            var texturePath = $"res://{ui}card/card_frame_{type}_s.png";
+            foreach (var palette in new[] { "colorless", "red", "green", "blue", "pink", "orange", "yellow", "curse", "quest" })
+                _catalog.Add($"frame/{type}/{palette}", new Source(texturePath, 512,
+                    $"res://materials/cards/frames/card_frame_{palette}_mat.tres"));
+        }
         foreach (var id in new[] { "ironclad", "silent", "regent", "necrobinder", "defect", "random" })
             Add($"character/{id}", $"images/packed/character_select/char_select_{id}.png", 160);
         foreach (var id in new[] { "monster", "elite", "rest", "shop", "unknown", "chest" })
@@ -113,20 +124,20 @@ internal sealed class PhoneArt
     public void Process(Node owner)
     {
         _hidePortraits = SaveManager.Instance.PrefsSave?.PhobiaMode != false;
-        if (_portrait is { } portrait)
+        if (_render is { } render)
         {
-            if (Engine.GetProcessFrames() < portrait.Frame + 2) return;
-            _portrait = null;
+            if (Engine.GetProcessFrames() < render.Frame + 2) return;
+            _render = null;
             Asset? result = null;
             try
             {
-                using var image = portrait.Viewport.GetTexture().GetImage();
-                if (!_hidePortraits && image != null && !image.IsEmpty() && image.GetUsedRect().HasArea())
+                using var image = render.Viewport.GetTexture().GetImage();
+                if ((!render.IsPortrait || !_hidePortraits) && image != null && !image.IsEmpty() && image.GetUsedRect().HasArea())
                     result = new Asset(image.SaveWebpToBuffer(lossy: true, quality: .88f), "image/webp");
             }
-            catch (Exception ex) { MainFile.Logger.Warn($"Phone portrait unavailable ({portrait.Key}): {ex.Message}", 0); }
-            finally { portrait.Viewport.QueueFree(); }
-            Complete(portrait.Key, result);
+            catch (Exception ex) { MainFile.Logger.Warn($"Phone art render unavailable ({render.Key}): {ex.Message}", 0); }
+            finally { render.Viewport.QueueFree(); }
+            Complete(render.Key, result);
             return;
         }
 
@@ -140,12 +151,56 @@ internal sealed class PhoneArt
         Asset? asset = null;
         try
         {
-            if (_catalog.TryGetValue(key, out var source)) asset = Load(source);
+            if (_catalog.TryGetValue(key, out var source))
+            {
+                if (source.MaterialPath == null) asset = Load(source);
+                else if (StartMaterialRender(owner, key, source)) return;
+            }
             else if (StartPortrait(owner, key)) return;
         }
         catch (Exception ex) { MainFile.Logger.Warn($"Phone art unavailable ({key}): {ex.Message}", 0); }
         Complete(key, asset);
     }
+
+    private bool StartMaterialRender(Node owner, string key, Source source)
+    {
+        if (!ResourceLoader.Exists(source.Path) || !ResourceLoader.Exists(source.MaterialPath!)) return false;
+        var texture = ResourceLoader.Load<Texture2D>(source.Path);
+        var material = ResourceLoader.Load<Material>(source.MaterialPath!);
+        if (texture == null || material == null) return false;
+
+        var size = texture.GetSize();
+        if (size.X <= 0 || size.Y <= 0) return false;
+        size *= source.MaxSize / Math.Max(size.X, size.Y);
+        var viewport = CreateArtViewport((Vector2I)size.Round());
+        try
+        {
+            viewport.AddChild(new TextureRect
+            {
+                Texture = texture, Material = material,
+                // Disable the texture's native minimum size before setting the render size.
+                ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+                StretchMode = TextureRect.StretchModeEnum.Scale,
+                Size = viewport.Size
+            });
+            owner.AddChild(viewport);
+            _render = (key, viewport, Engine.GetProcessFrames(), false);
+            return true;
+        }
+        catch
+        {
+            viewport.QueueFree();
+            throw;
+        }
+    }
+
+    private static SubViewport CreateArtViewport(Vector2I size) => new()
+    {
+        Size = size, TransparentBg = true, Disable3D = true,
+        CanvasItemDefaultTextureFilter = Viewport.DefaultCanvasItemTextureFilter.Linear,
+        RenderTargetUpdateMode = SubViewport.UpdateMode.Always,
+        GuiDisableInput = true
+    };
 
     private bool StartPortrait(Node owner, string key)
     {
@@ -156,13 +211,7 @@ internal sealed class PhoneArt
         if (_hidePortraits || !_monsters.TryGetValue(key[6..], out var monster)) return false;
 
         const int size = 300;
-        var viewport = new SubViewport
-        {
-            Size = new Vector2I(size, size), TransparentBg = true, Disable3D = true,
-            CanvasItemDefaultTextureFilter = Viewport.DefaultCanvasItemTextureFilter.Linear,
-            RenderTargetUpdateMode = SubViewport.UpdateMode.Always,
-            GuiDisableInput = true
-        };
+        var viewport = CreateArtViewport(new Vector2I(size, size));
         try
         {
             owner.AddChild(viewport);
@@ -175,7 +224,7 @@ internal sealed class PhoneArt
             var scale = (size * .83f) / Math.Max(rect.Size.X, rect.Size.Y);
             visuals.Scale *= scale;
             visuals.Position += Vector2.One * (size / 2f) - bounds.GetGlobalRect().GetCenter();
-            _portrait = (key, viewport, Engine.GetProcessFrames());
+            _render = (key, viewport, Engine.GetProcessFrames(), true);
             return true;
         }
         catch

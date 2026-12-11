@@ -306,7 +306,7 @@ body {
 
 .enemy-stats { font-size: 0.75rem; color: #aaa; }
 .enemy-powers { font-size: 0.7rem; color: #bba; margin-top: 0.25rem; }
-.power { background: #2a2a4a; padding: 0.1rem 0.3rem; border-radius: 3px; }
+.status-effect { padding: 0.1rem 0.3rem; border-radius: 3px; }
 
 /* --- Hand / Cards --- */
 
@@ -831,9 +831,9 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px 
     gap: .24rem;
 }
 .player-powers { justify-content: flex-start; }
-.intent, .power { display: inline-flex; align-items: center; }
-.power { color: var(--paper); background: #3b2c39; font-size: .74rem; }
-.intent .ui-art, .power .ui-art { width: 1.3em; height: 1.3em; margin-block: 0; }
+.intent, .status-effect { display: inline-flex; align-items: center; }
+.status-effect { color: var(--paper); background: #3b2c39; font-size: .74rem; }
+.intent .ui-art, .status-effect .ui-art { width: 1.3em; height: 1.3em; margin-block: 0; }
 .hp-fill { background: linear-gradient(90deg, #9f364c, #e5716b); }
 
 .btn, .mini-btn, .seg-btn, .icon-btn, #qr-overlay-button {
@@ -923,11 +923,37 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px 
 .map-art.loaded + .map-fallback { display: none; }
 .map-cell .map-art { width: 100%; height: 100%; transform: scale(1.28); }
 
+.vote-badges { display: inline-flex; align-items: center; gap: .22rem; pointer-events: none; }
+.vote-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: .18rem;
+    padding: .13rem .32rem;
+    border: 1px solid var(--vote-color);
+    border-radius: .35rem;
+    background: #211920;
+    color: var(--vote-color);
+    font: 800 .68rem/1 system-ui, sans-serif;
+    white-space: nowrap;
+}
+.vote-badge.mine { background: #453543; }
+.vote-player-1 { --vote-color: #ffcb84; }
+.vote-player-2 { --vote-color: #98ebda; }
+.vote-player-3 { --vote-color: #f5adc8; }
+.vote-player-4 { --vote-color: #c4bbff; }
+.vote-art { width: .85rem; height: 1rem; }
+.choice .vote-badges { margin-inline-start: auto; }
+.map-cell:has(.vote-badges) { z-index: 1; }
+.map-cell .vote-badges { position: absolute; top: calc(100% - .18rem); left: 50%; translate: -50% 0; gap: .09rem; }
+.map-cell .vote-badge { padding: .14rem .18rem; font-size: .58rem; }
+.map-cell .vote-art { display: none; }
+
 .hand { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(8.9rem, 100%), 1fr)); gap: .65rem .95rem; }
 .card {
-    --frame: url('/art/frame/skill');
-    --portrait-border: url('/art/portrait-border/skill');
-    --frame-color: #42716b;
+    --frame: url('/art/frame/skill/colorless?v=2');
+    --portrait-border: url('/art/portrait-border/skill/common?v=2');
+    --card-banner: url('/art/card-banner/common?v=2');
+    --frame-color: #696773;
     display: flex;
     flex-direction: column;
     min-width: 0;
@@ -939,9 +965,6 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px 
     box-shadow: 0 3px 7px #0007;
 }
 
-.card.attack { --frame: url('/art/frame/attack'); --portrait-border: url('/art/portrait-border/attack'); --frame-color: #973e41; }
-.card.power { --frame: url('/art/frame/power'); --portrait-border: url('/art/portrait-border/power'); --frame-color: #8a713e; }
-.card.quest { --frame: url('/art/frame/quest'); --frame-color: #856448; }
 .card.selected { outline: 2px solid var(--gold); box-shadow: 0 0 13px #d99d4670; }
 .card.unplayable { opacity: .7; cursor: default; }
 .card.unplayable .card-portrait { filter: saturate(.45); }
@@ -959,7 +982,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px 
     z-index: 1;
     inset: 1.6% -4.5% auto;
     aspect-ratio: 327 / 83;
-    background: url('/art/ui/card-banner') center / contain no-repeat;
+    background: var(--card-banner) center / contain no-repeat;
 }
 .card-name {
     position: absolute;
@@ -1004,6 +1027,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px 
     clip-path: polygon(4% 0, 96% 0, 96% 56%, 94% 69%, 90% 78%, 84% 84%, 75% 88%,
         25% 88%, 16% 84%, 10% 78%, 6% 69%, 4% 56%);
 }
+.card[data-rarity='ancient'] .card-portrait { clip-path: inset(0 4% 9% round 5%); }
 
 .card > :not(.card-face) { margin-inline: 9%; }
 .card-desc { color: var(--paper); font: .94rem/1.25 'Spire Text', Georgia, serif; text-align: center; padding-block: .28rem .1rem; }

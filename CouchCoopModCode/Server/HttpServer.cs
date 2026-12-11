@@ -205,6 +205,7 @@ public class HttpServer
         }
 
         context.Response.ContentType = contentType;
+        if (contentType == "text/html") context.Response.Headers["Cache-Control"] = "no-cache";
         var bytes = System.Text.Encoding.UTF8.GetBytes(content);
         context.Response.ContentLength64 = bytes.Length;
         await context.Response.OutputStream.WriteAsync(bytes, ct);
