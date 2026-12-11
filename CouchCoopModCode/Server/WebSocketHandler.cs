@@ -66,7 +66,7 @@ public class WebSocketHandler
         finally
         {
             _clients.TryRemove(clientId, out _);
-            _sessions.TryRemove(session.SessionId, out _);
+            _sessions.TryRemove(new KeyValuePair<string, CouchSession>(session.SessionId, session));
             if (ws.State == WebSocketState.Open)
             {
                 try { await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None); }
@@ -163,7 +163,7 @@ public class WebSocketHandler
 
             var message = Encoding.UTF8.GetString(messageBuffer.ToArray());
             messageBuffer.SetLength(0);
-            MainFile.Logger.Info($"WS [{session.ConnectionId}]: {message}", 0);
+            // Rejoin carries a bearer credential; log the result, not incoming payloads.
 
             try
             {

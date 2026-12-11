@@ -13,7 +13,11 @@
             <p>Connecting...</p>
         </div>
         <div id="game" style="display:none">
-            <header id="status-bar"></header>
+            <header id="game-header">
+                <div id="status-bar"></div>
+                <button id="qr-overlay-button" type="button" onclick="requestQrOverlay()" disabled>Show QR on TV</button>
+            </header>
+            <div id="action-notice" role="status" aria-live="polite"></div>
             <main id="content"></main>
             <footer id="action-bar"></footer>
         </div>

@@ -9,16 +9,22 @@ public class HttpServer
 {
     private HttpListener _listener = new();
     private readonly int _port;
+    private readonly bool _loopbackOnly;
     private readonly WebSocketHandler _wsHandler;
+    private readonly Action<bool> _requestQrVisibility;
     private readonly GameStateProxy _proxy = new();
     private CancellationTokenSource? _cts;
     private bool _couchSessionInitialized;
     private string? _hostSessionId;
     private int _couchPlayerCount = 2;
+    private sealed record QrOverlayState(int Revision, bool Visible);
+    private QrOverlayState _qrOverlayState = new(0, false);
 
-    public HttpServer(int port = 8080)
+    public HttpServer(int port, Action<bool> requestQrVisibility, bool loopbackOnly = false)
     {
         _port = port;
+        _loopbackOnly = loopbackOnly;
+        _requestQrVisibility = requestQrVisibility;
         _wsHandler = new WebSocketHandler(HandleAction, SendInitialState, BroadcastLobbyAsync);
     }
 
@@ -29,11 +35,11 @@ public class HttpServer
         _cts = new CancellationTokenSource();
         try
         {
-            _listener.Prefixes.Add($"http://*:{_port}/");
+            _listener.Prefixes.Add($"http://{(_loopbackOnly ? "localhost" : "*")}:{_port}/");
             _listener.Start();
-            IsPubliclyReachable = true;
+            IsPubliclyReachable = !_loopbackOnly;
         }
-        catch (HttpListenerException)
+        catch (HttpListenerException) when (!_loopbackOnly)
         {
             _listener.Close();
             _listener = new HttpListener();
@@ -64,6 +70,21 @@ public class HttpServer
         if (!success)
             MainFile.Logger.Warn($"Action failed: {response}", 0);
 
+        using var request = JsonDocument.Parse(actionJson);
+        if (request.RootElement.TryGetProperty("request_id", out var id) && id.ValueKind == JsonValueKind.String)
+        {
+            JsonElement? result = null;
+            try { result = JsonSerializer.Deserialize<JsonElement>(response); }
+            catch (JsonException) { }
+            await _wsHandler.SendAsync(session, JsonSerializer.Serialize(new
+            {
+                type = "action_result",
+                request_id = id.GetString(),
+                transport_ok = success,
+                result
+            }));
+        }
+
         await Task.Delay(150);
         await BroadcastPersonalStatesAsync();
         _ = BroadcastPersonalStateFollowupsAsync();
@@ -71,11 +92,31 @@ public class HttpServer
 
     private async Task SendInitialState(CouchSession session)
     {
+        await _wsHandler.SendAsync(session, SerializeQrState(Volatile.Read(ref _qrOverlayState)));
         await SendLobbyAsync(session);
         var state = await _proxy.GetStateAsync(session.PlayerSlot);
         if (state != null)
             await _wsHandler.SendAsync(session, WrapState(state, session));
     }
+
+    // Called on the game thread after the overlay's new state has been applied.
+    public void PublishQrVisibility(bool visible)
+    {
+        var next = new QrOverlayState(_qrOverlayState.Revision + 1, visible);
+        Volatile.Write(ref _qrOverlayState, next);
+        var message = SerializeQrState(next);
+        foreach (var session in _wsHandler.Sessions)
+            _ = SendQrUpdateAsync(session, message);
+    }
+
+    private async Task SendQrUpdateAsync(CouchSession session, string message)
+    {
+        try { await _wsHandler.SendAsync(session, message); }
+        catch (Exception ex) { MainFile.Logger.Warn($"QR status update failed: {ex.Message}", 0); }
+    }
+
+    private static string SerializeQrState(QrOverlayState state)
+        => JsonSerializer.Serialize(new { type = "qr_overlay", revision = state.Revision, visible = state.Visible });
 
     private async Task PollStateLoop(CancellationToken ct)
     {
@@ -211,7 +252,6 @@ public class HttpServer
         var sessions = _wsHandler.Sessions
             .Select(s => new
             {
-                session_id = s.SessionId,
                 name = s.Name,
                 player_slot = s.PlayerSlot,
                 character_id = s.CharacterId,
@@ -224,7 +264,8 @@ public class HttpServer
         {
             type = "lobby",
             couch_initialized = _couchSessionInitialized,
-            host_session_id = _hostSessionId,
+            // Session IDs are rejoin credentials, not public lobby roster IDs.
+            host_session_id = session.SessionId == _hostSessionId ? _hostSessionId : null,
             player_count = _couchPlayerCount,
             players = sessions,
             slots = Enumerable.Range(0, 4).Select(slot => new
@@ -269,10 +310,26 @@ public class HttpServer
         try
         {
             using var doc = JsonDocument.Parse(actionJson);
-            if (!doc.RootElement.TryGetProperty("type", out var typeElem)
-                || (typeElem.GetString() != "init_couch"
-                    && typeElem.GetString() != "start_couch"
-                    && typeElem.GetString() != "reset_couch"))
+            if (!doc.RootElement.TryGetProperty("type", out var typeElem))
+                return false;
+
+            var type = typeElem.GetString();
+            if (type == "set_qr_overlay")
+            {
+                // This controls a display only, so it doesn't require claiming a player slot.
+                if (doc.RootElement.TryGetProperty("visible", out var visible)
+                    && visible.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    _requestQrVisibility(visible.GetBoolean());
+                return true;
+            }
+
+            if (type == "resume_couch")
+            {
+                await ResumeCouchSessionAsync(session);
+                return true;
+            }
+
+            if (type is not ("init_couch" or "start_couch" or "reset_couch"))
             {
                 return false;
             }
@@ -284,7 +341,7 @@ public class HttpServer
             playerCount = Math.Clamp(playerCount, 2, 4);
             _couchPlayerCount = playerCount;
 
-            if (typeElem.GetString() == "init_couch")
+            if (type == "init_couch")
             {
                 InitializeCouchSession(session);
                 await SendSessionAsync(session);
@@ -298,7 +355,7 @@ public class HttpServer
                 return true;
             }
 
-            if (typeElem.GetString() == "reset_couch")
+            if (type == "reset_couch")
             {
                 if (!EnsureHostAccess(session))
                 {
@@ -377,6 +434,37 @@ public class HttpServer
             return true;
         }
     }
+
+    private async Task ResumeCouchSessionAsync(CouchSession session)
+    {
+        // Unlike lobby setup, resume cannot elect a host or assign a slot.
+        var bootstrapper = CouchRunBootstrapper.Instance;
+        var result = !_couchSessionInitialized || session.SessionId != _hostSessionId || !session.IsHost || session.IsSpectator
+            ? ResumeError("Only the local co-op host can resume the saved session.")
+            : bootstrapper == null
+                ? ResumeError("Couch bootstrapper is not ready.")
+                : await bootstrapper.ResumeCouchRunAsync();
+
+        var success = Equals(result.GetValueOrDefault("status"), "ok");
+        if (success && result.GetValueOrDefault("player_count") is int playerCount)
+            _couchPlayerCount = playerCount;
+
+        await _wsHandler.SendAsync(session, JsonSerializer.Serialize(new
+        {
+            type = success ? "notice" : "error",
+            command = "resume_couch",
+            message = result.GetValueOrDefault(success ? "message" : "error")?.ToString()
+        }));
+
+        if (success)
+        {
+            await BroadcastLobbyAsync();
+            await BroadcastPersonalStatesAsync();
+        }
+    }
+
+    private static Dictionary<string, object?> ResumeError(string message)
+        => new() { ["status"] = "error", ["error"] = message };
 
     private void InitializeCouchSession(CouchSession session)
     {

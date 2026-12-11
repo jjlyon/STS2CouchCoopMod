@@ -41,6 +41,7 @@ Core pieces:
 - Player slot claiming for 2 to 4 players.
 - Session reconnect support through browser local storage.
 - Optional seeded couch run start.
+- **Resume Couch Session** in the host phone lobby. With STS2 at its main menu, use **Start Local Co-op** to open the lobby, then **Resume Couch Session** instead of **Start Local Run**. Resume loads the current profile's couch save and its original roster without changing phone slot claims.
 - Local couch run bootstrap using STS2 multiplayer internals.
 - Per-slot private state through `/api/v1/couch/state?slot=N`.
 - Per-slot action routing through `/api/v1/couch/action?slot=N`.
@@ -74,6 +75,7 @@ Client to server:
 {"type":"spectate"}
 {"type":"init_couch","player_count":2}
 {"type":"start_couch","player_count":2,"seed":"OPTIONAL"}
+{"type":"resume_couch"}
 {"type":"reset_couch"}
 {"type":"action","action":"play_card","card_index":0}
 ```
@@ -134,7 +136,7 @@ If STS2 is not auto-detected, create a gitignored `Directory.Build.props` with l
 5. Other phones join and claim remaining slots.
 6. Host starts the local couch run.
 
-Press `F9` in game to show or hide the QR code overlay.
+Press `F9` in game to show or hide the QR code overlay. Anyone already connected to the phone UI can also tap **Show QR on TV** or **Hide QR on TV**, even before claiming a player slot. This controls the same overlay on the shared game screen.
 
 ## Firewall
 

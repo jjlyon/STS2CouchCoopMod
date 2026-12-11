@@ -1,11 +1,14 @@
 let ws;
 let state = null;
 let selectedCard = null;
+let selectedCardInstance = null;
 let selectedPotion = null;
 let lastStateType = null;
 let session = null;
 let lobby = null;
 let lobbyNotice = '';
+let resumePending = false;
+let qrOverlay = null;
 let selectedPlayerCount = Number(localStorage.getItem('couch_player_count') || 2);
 let selectedSeed = localStorage.getItem('couch_run_seed') || '';
 let selectedCharacterId = localStorage.getItem('couch_character_id') || 'Ironclad';
@@ -14,6 +17,7 @@ let renderTimer = null;
 let pendingRender = false;
 let deferRenderUntil = 0;
 const openPanels = new Set();
+const renderedMarkup = new WeakMap();
 
 const COMBAT_TYPES = ['monster', 'elite', 'boss'];
 const TARGET_ENEMY_TYPES = ['anyenemy', 'any_enemy', 'single_enemy'];
@@ -31,6 +35,7 @@ function connect() {
         document.getElementById('connecting').style.display = 'none';
         document.getElementById('game').style.display = 'flex';
         setConnectionLabel('');
+        setActionNotice('');
         const name = localStorage.getItem('couch_player_name') || defaultPlayerName();
         const savedSessionId = localStorage.getItem('couch_session_id');
         if (savedSessionId)
@@ -39,6 +44,9 @@ function connect() {
             ws.send(JSON.stringify({ type: 'join', name, character_id: selectedCharacterId }));
     };
     ws.onclose = () => {
+        resumePending = false;
+        qrOverlay = null;
+        renderQrOverlayButton();
         if (state) {
             setConnectionLabel('Reconnecting...');
         } else {
@@ -52,6 +60,14 @@ function connect() {
     ws.onmessage = (e) => {
         try {
             const message = JSON.parse(e.data);
+            if (message.type === 'qr_overlay') {
+                if (Number.isInteger(message.revision) && typeof message.visible === 'boolean'
+                    && (!qrOverlay || message.revision > qrOverlay.revision)) {
+                    qrOverlay = message;
+                    renderQrOverlayButton();
+                }
+                return;
+            }
             if (message.type === 'session') {
                 session = message;
                 localStorage.setItem('couch_session_id', session.session_id);
@@ -72,15 +88,28 @@ function connect() {
                 return;
             }
             if (message.type === 'notice') {
+                if (message.command === 'resume_couch') resumePending = false;
                 lobbyNotice = message.message || '';
                 setConnectionLabel(lobbyNotice);
                 scheduleRender();
                 return;
             }
             if (message.type === 'error') {
+                if (message.command === 'resume_couch') resumePending = false;
                 lobbyNotice = message.message || 'Error';
                 setConnectionLabel(message.message || 'Error');
                 scheduleRender();
+                return;
+            }
+            if (message.type === 'action_result') {
+                if (message.request_id !== `phone-${nextActionRequest}`) return;
+                const ok = message.transport_ok && message.result?.status === 'ok';
+                if (message.transport_ok && message.result?.status === 'error'
+                    && cardRewardSubmission?.requestId === message.request_id) {
+                    cardRewardSubmission = null;
+                    scheduleRender();
+                }
+                setActionNotice(ok ? '' : message.result?.error || message.result?.message || 'Action did not complete. Check the current state before trying again.');
                 return;
             }
 
@@ -88,6 +117,8 @@ function connect() {
             if (lastStateType !== null && nextState?.state_type !== lastStateType)
                 clearTransientSelection();
             state = nextState;
+            if (cardRewardSubmission && state?.card_reward?.choice_id !== cardRewardSubmission.choiceId)
+                cardRewardSubmission = null;
             lastStateType = state?.state_type;
             if (state?.state_type !== 'game_over')
                 autoReturnedGameOver = false;
@@ -96,13 +127,30 @@ function connect() {
     };
 }
 
+let renderedChoiceId = null;
+let nextActionRequest = 0;
+let cardRewardSubmission = null;
+
+function renderQrOverlayButton() {
+    const button = document.getElementById('qr-overlay-button');
+    button.disabled = qrOverlay === null;
+    button.textContent = qrOverlay?.visible ? 'Hide QR on TV' : 'Show QR on TV';
+}
+
+function requestQrOverlay() {
+    if (qrOverlay && ws?.readyState === WebSocket.OPEN)
+        ws.send(JSON.stringify({ type: 'set_qr_overlay', visible: !qrOverlay.visible }));
+}
+
 function send(action) {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     deferRenderUntil = Math.max(deferRenderUntil, Date.now() + 350);
     if (action.type)
         ws.send(JSON.stringify(action));
-    else
-        ws.send(JSON.stringify({ type: 'action', ...action }));
+    else {
+        setActionNotice('');
+        ws.send(JSON.stringify({ type: 'action', request_id: `phone-${++nextActionRequest}`, ...(renderedChoiceId == null ? {} : { choice_id: renderedChoiceId }), ...action }));
+    }
 }
 
 document.addEventListener('pointerdown', () => {
@@ -150,8 +198,13 @@ function setConnectionLabel(text) {
     bar.dataset.connection = text || '';
 }
 
+function setActionNotice(text) {
+    document.getElementById('action-notice').textContent = text;
+}
+
 function clearTransientSelection() {
     selectedCard = null;
+    selectedCardInstance = null;
     selectedPotion = null;
 }
 
@@ -198,11 +251,14 @@ function isCombatState() {
 // --- Rendering ---
 
 function render() {
+    renderedChoiceId = null;
     if (!session || !state || shouldShowCouchLobby()) {
         renderCouchLobby();
         return;
     }
     if (!state) return;
+    const prompt = state[state.state_type];
+    if (prompt?.remote_choice) renderedChoiceId = prompt.choice_id;
     renderStatusBar();
 
     if (COMBAT_TYPES.includes(state.state_type))
@@ -217,6 +273,8 @@ function render() {
         renderRewards();
     else if (state.state_type === 'card_reward')
         renderCardReward();
+    else if (state.state_type === 'card_results')
+        renderCardResults();
     else if (state.state_type === 'shop')
         renderShop(state.shop || {}, 'Shop');
     else if (state.state_type === 'fake_merchant')
@@ -254,6 +312,12 @@ function shouldShowCouchLobby() {
     return false;
 }
 
+function canShowCouchResume() {
+    return session?.is_host === true && session?.role !== 'spectator'
+        && lobby?.couch_initialized === true && lobby.host_session_id === session.session_id
+        && state?.state_type === 'menu' && state?.menu_screen === 'main';
+}
+
 function renderCouchLobby() {
     const game = document.getElementById('game');
     if (game.style.display === 'none') return;
@@ -266,13 +330,13 @@ function renderCouchLobby() {
     const hasSlot = currentSlot !== null && currentSlot !== undefined;
     const slotLabel = hasSlot ? `Player ${Number(currentSlot) + 1}${session?.is_host ? ' / Host' : ''}` : 'No slot';
     const canStart = slots.filter(s => s.claimed).length > 0 || hasSlot;
-    const isHost = session?.is_host === true || lobby?.host_session_id === session?.session_id;
+    const isHost = session?.is_host === true;
     const characters = getLobbyCharacters();
     const selectedCharacter = characters.find(c => c.id === selectedCharacterId && !c.locked)
         || characters.find(c => !c.locked)
         || characters[0];
     selectedCharacterId = selectedCharacter?.id || selectedCharacterId;
-    document.getElementById('content').innerHTML = `
+    setMarkup('content', `
         <section class="couch-lobby">
             <div class="screen-title">Couch Co-op Lobby</div>
             <div class="lobby-card">
@@ -319,7 +383,8 @@ function renderCouchLobby() {
                     </button>
                 `).join('')}
             </div>
-            <button class="btn start-run" ${canStart && isHost ? '' : 'disabled'} onclick="startCouchRun()">Start Local Run</button>
+            ${canShowCouchResume() ? `<button class="btn start-run" ${resumePending ? 'disabled' : ''} onclick="resumeCouchSession()">${resumePending ? 'Resuming…' : 'Resume Couch Session'}</button>` : ''}
+            <button class="btn start-run" ${canStart && isHost && !resumePending ? '' : 'disabled'} onclick="startCouchRun()">Start Local Run</button>
             ${lobby?.players?.length ? `
                 <div class="phone-list">
                     ${lobby.players.map(p => `
@@ -331,8 +396,8 @@ function renderCouchLobby() {
                 </div>
             ` : ''}
         </section>
-    `;
-    document.getElementById('action-bar').innerHTML = '';
+    `);
+    setActionBar();
 }
 
 function getVisibleLobbySlots() {
@@ -438,6 +503,14 @@ function claimSlot(slot) {
     send({ type: 'claim_slot', slot, character_id: selectedCharacterId });
 }
 
+function resumeCouchSession() {
+    if (!canShowCouchResume() || resumePending || ws?.readyState !== WebSocket.OPEN) return;
+    resumePending = true;
+    lobbyNotice = '';
+    send({ type: 'resume_couch' });
+    renderCouchLobby();
+}
+
 function startCouchRun() {
     savePlayerName();
     const seed = saveRunSeed();
@@ -480,12 +553,21 @@ function renderStatusBar() {
 function setMainContent(markup, includePanels = true) {
     rememberOpenPanels();
     const panels = includePanels ? renderPlayerPanels() : '';
-    document.getElementById('content').innerHTML = `${panels}${markup}`;
-    restoreOpenPanels();
+    const changed = setMarkup('content', `${panels}${markup}`);
+    if (changed) restoreOpenPanels();
+    return changed;
 }
 
 function setActionBar(markup = '') {
-    document.getElementById('action-bar').innerHTML = markup;
+    setMarkup('action-bar', markup);
+}
+
+function setMarkup(id, markup) {
+    const element = document.getElementById(id);
+    if (renderedMarkup.get(element) === markup) return false;
+    element.innerHTML = markup;
+    renderedMarkup.set(element, markup);
+    return true;
 }
 
 function renderPlayerPanels() {
@@ -517,9 +599,10 @@ function renderPotionsPanel(potions) {
                 <summary>${escapeHtml(potion.name)} <span>${escapeHtml(potion.slot)}</span></summary>
                 <div class="mini-desc">${escapeHtml(potion.description || '')}</div>
                 <div class="mini-actions">
-                    <button class="mini-btn" onclick="usePotion(${Number(potion.slot)})">Use</button>
+                    <button class="mini-btn" ${potion.can_use === false || renderedChoiceId != null ? 'disabled' : ''} onclick="usePotion(${Number(potion.slot)})">Use</button>
                     <button class="mini-btn danger" onclick="discardPotion(${Number(potion.slot)})">Discard</button>
                 </div>
+                ${!isCombatState() && selectedPotion === potion.slot ? `${renderPlayerTargets(potion)}<button class="mini-btn" onclick="cancelTargeting()">Cancel</button>` : ''}
             </details>
         ` : `
             <div class="mini-panel empty-slot">Empty</div>
@@ -602,9 +685,15 @@ function restoreOpenPanels() {
 function renderCombat() {
     const enemies = state.battle?.enemies || state.enemies || [];
     const hand = state.player?.hand || [];
+    if (selectedCard !== null && hand[selectedCard]?.card_instance_id !== selectedCardInstance) {
+        selectedCard = null;
+        selectedCardInstance = null;
+    }
+    const targeting = selectedPotion !== null ? state.player?.potions?.find(p => p.slot === selectedPotion) : hand[selectedCard];
 
-    setMainContent(`
-        ${selectedPotion !== null ? `<div class="target-banner">Choose an enemy for ${escapeHtml(selectedPotionName())}</div>` : ''}
+    const changed = setMainContent(`
+        ${targeting ? `<div class="target-banner">Choose ${requiresPlayerTarget(targeting) ? 'a player' : 'an enemy'} for ${escapeHtml(targeting.name)}</div>` : ''}
+        ${renderPlayerTargets(targeting)}
         <div class="enemies">
             ${enemies.map(e => renderEnemy(e)).join('')}
         </div>
@@ -620,9 +709,11 @@ function renderCombat() {
         <button class="btn end-turn" ${canEnd || isReady ? '' : 'disabled'} onclick="${isReady ? 'undoEndTurn()' : 'endTurn()'}">${isReady ? 'Undo End Turn' : 'End Turn'}</button>
     `);
 
+    if (!changed) return;
     const content = document.getElementById('content');
     content.querySelectorAll('.card[data-index]').forEach(el => {
-        el.addEventListener('click', () => selectCard(parseInt(el.dataset.index)));
+        const index = Number(el.dataset.index);
+        el.addEventListener('click', () => selectCard(index, hand[index]));
     });
     content.querySelectorAll('.enemy').forEach(el => {
         el.addEventListener('click', () => targetEnemy(el.dataset.entityId || el.dataset.combatId));
@@ -633,7 +724,8 @@ function renderEnemy(e) {
     const hpPct = e.max_hp ? Math.max(0, Math.min(100, Math.round((e.hp / e.max_hp) * 100))) : 0;
     const intents = (e.intents || []).map(i => `<span class="intent intent-${attr(String(i.type || 'unknown').toLowerCase())}">${escapeHtml(i.label || i.type)}</span>`).join(' ');
     const powers = (e.powers || e.status || []).map(p => `<span class="power">${escapeHtml(p.name)} ${escapeHtml(p.amount || '')}</span>`).join(' ');
-    const targetable = selectedCard !== null || selectedPotion !== null ? 'targetable' : '';
+    const targeting = selectedPotion !== null ? state.player?.potions?.find(p => p.slot === selectedPotion) : state.player?.hand?.[selectedCard];
+    const targetable = requiresEnemyTarget(targeting) ? 'targetable' : '';
 
     return `
         <div class="enemy ${targetable}" data-combat-id="${attr(e.combat_id)}" data-entity-id="${attr(e.entity_id || e.combat_id)}">
@@ -655,7 +747,7 @@ function renderCard(c, index, options = {}) {
     const typeClass = String(c.type || '').toLowerCase();
 
     return `
-        <div class="card ${selected} ${playable} ${attr(typeClass)}" data-index="${index}">
+        <div class="card ${selected} ${playable} ${attr(typeClass)}" data-index="${index}" data-instance-id="${attr(c.card_instance_id)}">
             <div class="card-cost">${escapeHtml(c.cost ?? '?')}${c.star_cost ? ` / ${escapeHtml(c.star_cost)}*` : ''}</div>
             <div class="card-name">${escapeHtml(c.name)}</div>
             <div class="card-desc">${escapeHtml(c.description || '')}</div>
@@ -663,23 +755,18 @@ function renderCard(c, index, options = {}) {
     `;
 }
 
-function selectCard(index) {
-    const hand = state.player?.hand || [];
-    const card = hand[index];
+function selectCard(index, card) {
     if (!card || !card.can_play) return;
 
     selectedPotion = null;
-    if (selectedCard === index) {
-        if (!requiresEnemyTarget(card)) {
-            playCard(index, null);
-            return;
-        }
+    if (selectedCard === index && selectedCardInstance === card.card_instance_id) {
         deselectCard();
         return;
     }
 
     selectedCard = index;
-    if (!requiresEnemyTarget(card)) {
+    selectedCardInstance = card.card_instance_id;
+    if (!requiresEnemyTarget(card) && !requiresPlayerTarget(card)) {
         playCard(index, null);
         return;
     }
@@ -687,12 +774,28 @@ function selectCard(index) {
 }
 
 function requiresEnemyTarget(item) {
-    const targetType = String(item.target_type || '').toLowerCase();
+    const targetType = String(item?.target_type || '').toLowerCase();
     return TARGET_ENEMY_TYPES.includes(targetType);
+}
+
+function requiresPlayerTarget(item) {
+    const type = String(item?.target_type || '').replaceAll('_', '').toLowerCase();
+    return type === 'anyally' || type === 'anyplayer';
+}
+
+function renderPlayerTargets(item) {
+    if (!requiresPlayerTarget(item)) return '';
+    const otherOnly = String(item.target_type).replaceAll('_', '').toLowerCase() === 'anyally';
+    const players = (state.player_targets || []).filter(p => !otherOnly || !p.is_self);
+    return `<div class="choices">${players.map(p => `
+        <button class="btn choice" data-player-target="${attr(p.entity_id)}" onclick="targetCreature(this.dataset.playerTarget, true)">
+            ${escapeHtml(p.name)}${p.is_self ? ' (you)' : ''} · ${escapeHtml(`${p.hp}/${p.max_hp} HP`)}
+        </button>`).join('')}</div>`;
 }
 
 function deselectCard() {
     selectedCard = null;
+    selectedCardInstance = null;
     renderCombat();
 }
 
@@ -702,9 +805,16 @@ function cancelTargeting() {
 }
 
 function targetEnemy(targetId) {
+    targetCreature(targetId, false);
+}
+
+function targetCreature(targetId, isPlayer) {
+    const item = selectedPotion !== null ? state.player?.potions?.find(p => p.slot === selectedPotion) : state.player?.hand?.[selectedCard];
+    if (!(isPlayer ? requiresPlayerTarget(item) : requiresEnemyTarget(item))) return;
     if (selectedPotion !== null) {
         send({ action: 'use_potion', slot: selectedPotion, target: String(targetId) });
         selectedPotion = null;
+        render();
         return;
     }
     if (selectedCard === null) return;
@@ -712,11 +822,12 @@ function targetEnemy(targetId) {
 }
 
 function playCard(cardIndex, targetId) {
-    const action = { action: 'play_card', card_index: cardIndex };
+    const action = { action: 'play_card', card_index: cardIndex, card_instance_id: selectedCardInstance };
     if (targetId !== null && targetId !== undefined)
         action.target = String(targetId);
     send(action);
     selectedCard = null;
+    selectedCardInstance = null;
 }
 
 function endTurn() {
@@ -729,18 +840,15 @@ function undoEndTurn() {
 
 function usePotion(slot) {
     const potion = (state.player?.potions || []).find(p => p.slot === slot);
-    if (!potion) return;
+    if (!potion || potion.can_use === false) return;
     selectedCard = null;
-    if (requiresEnemyTarget(potion) && isCombatState()) {
+    selectedCardInstance = null;
+    if (requiresPlayerTarget(potion) || (requiresEnemyTarget(potion) && isCombatState())) {
         selectedPotion = slot;
-        renderCombat();
+        render();
         return;
     }
     send({ action: 'use_potion', slot });
-}
-
-function selectedPotionName() {
-    return (state.player?.potions || []).find(p => p.slot === selectedPotion)?.name || 'potion';
 }
 
 function discardPotion(slot) {
@@ -831,6 +939,7 @@ function chooseMapNode(index) {
 function renderEvent() {
     const evt = state.event || {};
     const options = evt.options || [];
+    const hasPrivateChoice = !evt.is_shared && (evt.is_choice_submitted ?? options.some(o => o.was_chosen && !o.is_proceed));
     const body = evt.body && !String(evt.body).includes('.pages.DONE.description')
         ? evt.body
         : (evt.can_proceed ? 'Done. Waiting to continue.' : '');
@@ -839,16 +948,20 @@ function renderEvent() {
         <div class="screen-title">${escapeHtml(evt.event_name || 'Event')}</div>
         <div class="event-body">${escapeHtml(body)}</div>
         ${evt.waiting_for_all_players ? `<div class="notice">Waiting for the other players.</div>` : ''}
+        ${evt.is_resolving ? '<div class="notice">Resolving your choice…</div>' :
+            hasPrivateChoice && !evt.can_proceed && !options.some(o => o.is_proceed) ? '<div class="notice">Choice submitted. Waiting for the event to finish.</div>' : ''}
         <div class="choices">
-            ${options.map(o => `
-                <button class="btn choice ${o.is_locked ? 'disabled' : ''}"
-                    ${o.is_locked ? 'disabled' : ''}
-                    onclick="chooseEventOption(${Number(o.index)})">
+            ${options.map(o => {
+                const disabled = o.is_locked || (o.is_proceed ? evt.waiting_for_all_players : evt.is_resolving || hasPrivateChoice);
+                return `
+                <button class="btn choice ${disabled ? 'disabled' : ''}"
+                    ${disabled ? 'disabled' : ''}
+                    onclick="chooseEventOption(${Number(o.index)}, ${Number.isSafeInteger(evt.event_page_id) ? evt.event_page_id : 'null'})">
                     <span>${escapeHtml(o.title || o.description || `Option ${o.index}`)}</span>
                     ${o.title && o.description ? `<span class="choice-desc">${escapeHtml(o.description)}</span>` : ''}
                     ${o.relic_name ? `<span class="choice-desc">${escapeHtml(o.relic_name)}: ${escapeHtml(o.relic_description || '')}</span>` : ''}
                 </button>
-            `).join('')}
+            `; }).join('')}
         </div>
     `);
 
@@ -859,8 +972,8 @@ function renderEvent() {
             : ''));
 }
 
-function chooseEventOption(index) {
-    send({ action: 'choose_event_option', index });
+function chooseEventOption(index, pageId) {
+    send({ action: 'choose_event_option', index, ...(pageId === null ? {} : { event_page_id: pageId }) });
 }
 
 // --- Rest Site ---
@@ -922,15 +1035,35 @@ function rewardDescription(r) {
 
 // --- Card Reward ---
 
+function submitCardReward(control, action) {
+    if (!ws || ws.readyState !== WebSocket.OPEN || state?.state_type !== 'card_reward') return;
+    const reward = state.card_reward;
+    if (reward?.is_ready === false) return;
+    if (control.dataset.rewardChoice) {
+        const choiceId = Number(control.dataset.rewardChoice);
+        if (reward?.choice_id !== choiceId || cardRewardSubmission?.choiceId === choiceId) return;
+        cardRewardSubmission = { choiceId, requestId: `phone-${nextActionRequest + 1}` };
+        send({ ...action, choice_id: choiceId });
+        renderCardReward();
+    } else if (!reward?.remote_choice) {
+        send(action);
+    }
+}
+
 function renderCardReward() {
     const reward = state.card_reward || {};
     const cards = reward.cards || [];
+    const choice = reward.remote_choice && Number.isInteger(reward.choice_id) ? reward.choice_id : '';
+    const ready = reward.is_ready !== false && (!reward.remote_choice
+        || (choice !== '' && cardRewardSubmission?.choiceId !== choice));
 
     setMainContent(`
         <div class="screen-title">Choose a Card</div>
+        ${ready ? '' : '<div class="notice">Resolving your card reward…</div>'}
         <div class="hand">
             ${cards.map((c, i) => `
-                <div class="card playable ${attr(String(c.type || '').toLowerCase())}" onclick="send({action:'select_card_reward',card_index:${Number(c.index ?? i)}})">
+                <div class="card ${ready ? 'playable' : 'unplayable'} ${attr(String(c.type || '').toLowerCase())}" data-reward-choice="${choice}"
+                    ${ready ? `onclick="submitCardReward(this, {action:'select_card_reward',card_index:${Number(c.index ?? i)}})"` : 'aria-disabled="true"'}>
                     <div class="card-cost">${escapeHtml(c.cost ?? '?')}</div>
                     <div class="card-name">${escapeHtml(c.name)}</div>
                     <div class="card-desc">${escapeHtml(c.description || '')}</div>
@@ -938,7 +1071,18 @@ function renderCardReward() {
             `).join('')}
         </div>
     `);
-    setActionBar(reward.can_skip === false ? '' : `<button class="btn cancel" onclick="send({action:'skip_card_reward'})">Skip</button>`);
+    setActionBar((reward.alternatives || []).map(option => `
+        <button class="btn" data-reward-choice="${choice}" data-reward-option="${attr(option.option_id)}"
+            onclick="submitCardReward(this, {action:'select_card_reward_alternative', option_id:this.dataset.rewardOption})"
+            ${ready && option.is_enabled ? '' : 'disabled'}>${escapeHtml(option.title)}</button>
+    `).join(''));
+}
+
+function renderCardResults() {
+    const results = state.card_results || {};
+    setMainContent(`<div class="screen-title">${escapeHtml(results.title || 'Transformed cards')}</div>
+        <div class="hand">${(results.cards || []).map(renderSmallCard).join('')}</div>`);
+    setActionBar(`<button class="btn" onclick="send({action:'dismiss_card_results'})">Continue</button>`);
 }
 
 // --- Shop / Fake Merchant ---
@@ -948,10 +1092,11 @@ function renderShop(shop, title) {
 
     setMainContent(`
         <div class="screen-title">${escapeHtml(title)}</div>
+        ${shop.purchase_busy ? '<div class="notice">A purchase is resolving.</div>' : ''}
         ${shop.error ? `<div class="notice">${escapeHtml(shop.error)}</div>` : ''}
         <div class="choices">
             ${items.map((item, i) => {
-                const disabled = item.can_afford === false || item.is_stocked === false;
+                const disabled = shop.purchase_busy || item.can_afford === false || item.is_stocked === false;
                 return `
                     <button class="btn choice ${disabled ? 'disabled' : ''}"
                         ${disabled ? 'disabled' : ''}
@@ -963,8 +1108,9 @@ function renderShop(shop, title) {
             }).join('')}
         </div>
     `);
-    const leaveLabel = shop.can_proceed === false ? 'Close Shop' : 'Leave';
-    setActionBar(`<button class="btn" onclick="send({action:'proceed'})">${leaveLabel}</button>`);
+    const canLeave = state.state_type === 'fake_merchant' || shop.can_proceed !== false;
+    const leaveLabel = state.state_type === 'fake_merchant' && shop.can_proceed === false ? 'Close Shop' : 'Leave';
+    setActionBar(`<button class="btn" ${canLeave ? '' : 'disabled'} onclick="send({action:'proceed'})">${leaveLabel}</button>`);
 }
 
 function renderFakeMerchant() {
@@ -1010,7 +1156,9 @@ function renderHandSelect() {
                 <div class="card playable ${c.selected ? 'selected' : ''} ${attr(String(c.type || '').toLowerCase())}" onclick="selectHandPromptCard(${Number(c.index ?? i)})">
                     <div class="card-cost">${escapeHtml(c.cost ?? '?')}</div>
                     <div class="card-name">${escapeHtml(c.name)}</div>
+                    ${c.sly_eligible ? '<div class="subtle-line">Sly: plays when discarded</div>' : ''}
                     <div class="card-desc">${escapeHtml(c.description || '')}</div>
+                    ${renderPickerPreview(c.preview)}
                 </div>
             `).join('')}
         </div>
@@ -1047,18 +1195,28 @@ function renderCardSelect() {
         ${cs.preview_showing ? `<div class="subtle-line">Preview ready. Confirm or cancel.</div>` : ''}
         <div class="hand">
             ${cards.map((c, i) => `
-                <div class="card playable ${attr(String(c.type || '').toLowerCase())}" onclick="send({action:'select_card',index:${Number(c.index ?? i)}})">
+                <div class="card playable ${c.selected ? 'selected' : ''} ${attr(String(c.type || '').toLowerCase())}" onclick="send({action:'select_card',index:${Number(c.index ?? i)}})">
                     <div class="card-cost">${escapeHtml(c.cost ?? '?')}</div>
                     <div class="card-name">${escapeHtml(c.name)}</div>
                     <div class="card-desc">${escapeHtml(c.description || '')}</div>
+                    ${renderPickerPreview(c.preview)}
                 </div>
             `).join('')}
         </div>
     `);
     setActionBar(`
-        ${cs.can_cancel ? `<button class="btn cancel" onclick="send({action:'cancel_selection'})">${cs.screen_type === 'choose' ? 'Skip' : 'Cancel'}</button>` : ''}
+        ${cs.can_cancel ? `<button class="btn cancel" onclick="send({action:'cancel_selection'})">${cs.screen_type === 'choose' || cs.min_select === 0 ? 'Skip' : 'Cancel'}</button>` : ''}
         ${cs.can_confirm ? `<button class="btn" onclick="send({action:'confirm_selection'})">Confirm</button>` : ''}
     `);
+}
+
+function renderPickerPreview(preview) {
+    if (!preview) return '';
+    return `<div class="card-preview"><strong>Preview: ${escapeHtml(preview.name)}</strong>
+        ${preview.cost == null ? '' : ` (${escapeHtml(preview.cost)} energy)`}
+        <div>${escapeHtml(preview.description || '')}</div>
+        ${preview.effect ? `<div>${escapeHtml(preview.effect)}: ${escapeHtml(preview.effect_description || '')}</div>` : ''}
+        ${preview.options?.length ? `<div class="preview-options">Possible results: ${preview.options.map(c => escapeHtml(c.name)).join(', ')}</div>` : ''}</div>`;
 }
 
 function renderBundleSelect() {

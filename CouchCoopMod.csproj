@@ -28,6 +28,10 @@
             <HintPath>$(Sts2DataDir)/sts2.dll</HintPath>
             <Private>false</Private>
         </Reference>
+        <Reference Include="Steamworks.NET">
+            <HintPath>$(Sts2DataDir)/Steamworks.NET.dll</HintPath>
+            <Private>false</Private>
+        </Reference>
     </ItemGroup>
     
     <ItemGroup Condition="true">
@@ -87,7 +91,7 @@
         <Message Text="Building and installing STS2 MCP." Importance="high" />
         <MSBuild
             Projects="STS2MCP/STS2_MCP.csproj"
-            Targets="Build"
+            Targets="Restore;Build"
             Properties="Configuration=$(Configuration);STS2GameDir=$(Sts2Path)" />
     </Target>
 

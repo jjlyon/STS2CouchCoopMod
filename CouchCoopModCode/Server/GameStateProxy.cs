@@ -1,5 +1,4 @@
 using System.Text;
-using System.Text.Json;
 
 namespace CouchCoopMod.CouchCoopModCode.Server;
 
@@ -36,8 +35,8 @@ public class GameStateProxy
     {
         try
         {
-            var requestBody = AddSlotToAction(actionJson, slot);
-            var content = new StringContent(requestBody, Encoding.UTF8, "application/json");
+            // Player routing goes in the query string. The body's slot belongs to the action (e.g. a potion index).
+            var content = new StringContent(actionJson, Encoding.UTF8, "application/json");
             var response = await Client.PostAsync($"/api/v1/couch/action?slot={slot.GetValueOrDefault(0)}", content);
             if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
             {
@@ -63,20 +62,4 @@ public class GameStateProxy
         return (state, changed);
     }
 
-    private static string AddSlotToAction(string actionJson, int? slot)
-    {
-        if (!slot.HasValue) return actionJson;
-
-        try
-        {
-            var data = JsonSerializer.Deserialize<Dictionary<string, object?>>(actionJson);
-            if (data == null) return actionJson;
-            data["slot"] = slot.Value;
-            return JsonSerializer.Serialize(data);
-        }
-        catch
-        {
-            return actionJson;
-        }
-    }
 }

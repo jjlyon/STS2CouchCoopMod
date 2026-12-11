@@ -31,11 +31,12 @@ internal static class ProgramMain
         }
 
         var command = args[0].ToLowerInvariant();
-        var options = Args.Parse(args.Skip(1));
         try
         {
+            var options = Args.Parse(args.Skip(1));
             return command switch
             {
+                "playtest" => await PhonePlaytest.RunAsync(options),
                 "health" => await HealthAsync(options),
                 "start" => await StartAsync(options),
                 "reset" => await ResetAsync(options),
@@ -277,7 +278,7 @@ internal static class ProgramMain
             if (name is "dry-run")
                 continue;
 
-            var fieldName = name.Replace('-', '_');
+            var fieldName = name == "potion-slot" ? "slot" : name.Replace('-', '_');
             payload[fieldName] = ParseJsonValue(rawValue);
         }
 
@@ -439,6 +440,7 @@ internal static class ProgramMain
           dotnet run --project tools/CouchCoopHarness -- state --slot 0 --pretty
           dotnet run --project tools/CouchCoopHarness -- action --slot 0 --name choose_map_node --index 0
           dotnet run --project tools/CouchCoopHarness -- action --slot 0 --json '{"action":"end_turn"}'
+          dotnet run --project tools/CouchCoopHarness -- playtest --help
         """);
     }
 
@@ -570,7 +572,7 @@ internal static class ProgramMain
         }
     }
 
-    private sealed class Args
+    internal sealed class Args
     {
         private readonly Dictionary<string, string?> _values;
 

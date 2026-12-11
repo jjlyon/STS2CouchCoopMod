@@ -6,6 +6,9 @@
   "version": "v0.0.0",
   "has_pck": false,
   "has_dll": true,
-  "dependencies": ["BaseLib", "STS2_MCP"],
+  "dependencies": [
+    { "id": "BaseLib", "min_version": "3.4.9" },
+    { "id": "STS2_MCP", "min_version": "0.4.0" }
+  ],
   "affects_gameplay": true
 }

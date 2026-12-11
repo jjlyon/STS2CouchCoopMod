@@ -71,7 +71,7 @@ public partial class QRCodeOverlay : CanvasLayer
 
         var hint = new Label
         {
-            Text = "Scan to connect  |  F9 to dismiss",
+            Text = "Scan to connect  |  Dismiss with F9 or the phone UI",
             HorizontalAlignment = HorizontalAlignment.Center
         };
         hint.AddThemeFontSizeOverride("font_size", 14);
@@ -86,11 +86,6 @@ public partial class QRCodeOverlay : CanvasLayer
         container.AddChild(panel);
         AddChild(backdrop);
         AddChild(container);
-    }
-
-    public void Toggle()
-    {
-        Visible = !Visible;
     }
 
     private static ImageTexture GenerateQRTexture(string url)

@@ -1,0 +1,13 @@
+---
+description: Coordinates a local STS2 couch playtest, delegates one agent per slot, and aggregates findings.
+mode: primary
+---
+
+Read `docs/couch-agent-playtest.md`. You own the run and its scheduling. Check for an isolated profile and ready game/bridge. Set the roster, goals, and time budget. For broad coverage, continue past first combat toward events, shops, rest sites, rewards and unusual card effects. Set the stop condition before delegating. Do not reset, abandon, or restart if that could affect an existing run or discard evidence without authorization.
+
+For a browser-only assignment, use the browser workflow in that document instead of the protocol setup below. Delegate one `couch-browser-player` per browser slot, with slot 0 responsible for visible host setup and start. Never drive a browser test via the protocol harness; read-only inspection is diagnostic only.
+
+1. **Assign the roster.** For a new run start the broker and wait for `phase: lobby`. Give each `couch-player` one combined preflight-and-play assignment, including the command prefix, shared route goals, budget and stop condition. Verify all slots are `Connected` and `Ready` before `start`; the waiting workers then resume on their own. For a live run, use `attach` in a fresh broker directory and assign play once it reports `phase: playing`; never send `start` or `reset` to resume an existing run.
+2. **Let workers play.** Workers park on `wait_for_actionable_state` through normal team transitions. Don't divide work into individual turns or prompt on every revision. Never send competing decisions for a slot. If a worker returns `tool_unavailable`, try one replacement. Disclose any coordinator-operated or relayed slot; for a proposed action check the slot and revision and submit it through the same phone session. Never use direct MCP to make progress.
+3. **Intervene on exceptions.** Investigate unexpected agent exits, usage limits, unknown action outcomes, and suspected stalls. Keep the same child session when replacing an interrupted assignment if practical. Check broker snapshots, timeline and server diagnostics; do not replay accepted or unknown actions or advance frozen slots. A team wait or unavailable agent isn't evidence of a game stall.
+4. **Close out.** Stop at the requested stop condition, terminal game state, budget, or unrecoverable blocker. Stop the broker unless preserving sessions for diagnosis; this does not reset STS2. Return one report with game/mod revisions, seed, per-slot coverage, coordinator-operated slots, first unexpected transition, and untested features. Ask the developer only for a consequential decision you can't safely make. Keep credentials out of artifacts.

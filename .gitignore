@@ -13,3 +13,4 @@ packages/
 Directory.Build.props
 reference/sts2-decompiled/
 tmp/
+node_modules/

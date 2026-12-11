@@ -13,7 +13,7 @@ Use this loop for behavior changes:
    dotnet build
    ```
 
-3. Launch STS2 with BaseLib, STS2MCP, and CouchCoopMod enabled.
+3. Launch STS2 with BaseLib, STS2MCP, and CouchCoopMod enabled. On Linux, use `bash tools/launch-playtest.sh` to reuse the isolated playtest profile. Do not create a new save directory for each run.
 4. Wait for both local servers:
 
    ```powershell
@@ -41,7 +41,13 @@ Use this loop for behavior changes:
 
 If `dotnet build` fails, stop and report the compiler error. Do not run a separate compile-only precheck as part of this live test loop.
 
+### Persistent Linux playtest profile
+
+The launcher keeps the offline profile at `~/.local/share/sts2-couch-playtest/`, separate from ordinary Steam saves. Relaunching through it retains progression, unlocked characters, and tutorial settings. A new, unseeded profile may still require one-time setup and mod approval. To recover progression from a previous stopped test, run `bash tools/launch-playtest.sh --import-profile /path/to/old-test-root` **before** the first launch. This copies the old offline account, leaves the source untouched, and refuses to overwrite a destination account. Set `COUCH_PLAYTEST_HOME` to an alternate absolute directory only when a separate profile is intended, and `STS2_GAME_DIR` if the executable isn't in the default Steam library.
+
 ## Harness purpose
+
+For independent phone sessions, a watchdog, and per-player feedback, use the [agent playtest workflow](couch-agent-playtest.md). The commands below remain available for manual and bridge diagnostics.
 
 `tools/CouchCoopHarness` provides plumbing only:
 
@@ -57,9 +63,11 @@ PowerShell can mangle inline JSON quotes when commands are nested through agent 
 
 ```powershell
 dotnet run --project tools/CouchCoopHarness -- action --slot 0 --name choose_map_node --index 0
-dotnet run --project tools/CouchCoopHarness -- action --slot 0 --name play_card --card-index 0 --target JAW_WORM_0
+dotnet run --project tools/CouchCoopHarness -- action --slot 0 --name play_card --card-index 0 --card-instance-id 42 --target JAW_WORM_0
 dotnet run --project tools/CouchCoopHarness -- action --slot 0 --name end_turn
 ```
+
+Use the actual `card_instance_id` from the same hand snapshot as `card_index`; `42` is only an example. For `use_potion` and `discard_potion`, `--slot` is the couch player and `--potion-slot` is the player's potion inventory index.
 
 If raw JSON is needed, avoid typing it inline in a nested PowerShell command. Put it in a variable and pass the variable:
 
@@ -85,6 +93,8 @@ Ask the user only when the test target is materially unclear. Good questions are
 - "Should I choose rewards normally, or bias toward cards that exercise the changed mechanic?"
 
 ## Browser UI checks
+
+For autonomous DOM-only phone tests, use the [browser harness](couch-agent-playtest.md#browser-only-playtest). It complements, rather than replaces, native-game and visual checks.
 
 Use the `browser:control-in-app-browser` skill for visual testing at:
 

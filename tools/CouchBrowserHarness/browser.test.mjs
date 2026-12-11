@@ -1,0 +1,276 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import { chromium, openPhone } from './browser.mjs';
+
+test('two phone contexts drive the real frontend through lobby, combat, and private rewards', async () => {
+    const browser = await chromium.launch();
+    const sockets = [];
+    const ready = new Set();
+    const commands = [];
+    const slots = [{ slot: 0, claimed: true, character_id: 'Ironclad' }, { slot: 1, claimed: false }];
+    const card = { name: 'Strike', type: 'Attack', cost: 1, description: 'Deal 6 damage.',
+        can_play: true, target_type: 'AnyEnemy', card_instance_id: 41 };
+    const send = (slot, data) => sockets[slot].send(JSON.stringify(data));
+    const state = (slot, state) => send(slot, { type: 'state', state });
+    const both = fn => [0, 1].forEach(fn);
+    const map = slot => state(slot, { state_type: 'map', map: { next_options: [{ type: 'monster', index: 0 }] } });
+    const votes = new Set();
+    const proceeded = new Set();
+    let resumeRequests = 0;
+    let testingShop = false;
+    let qrVisibility = { visible: false, revision: 0 };
+    const sendQr = slot => send(slot, { type: 'qr_overlay', ...qrVisibility });
+    let struck = false;
+    const combat = slot => state(slot, { state_type: 'monster', run: { floor: 1 },
+        player: { hp: 75, max_hp: 75, gold: 0, energy: slot === 0 && struck ? 2 : 3, max_energy: 3,
+            can_end_turn: !ready.has(slot), is_ready_to_end_turn: ready.has(slot), hand: slot === 0 && !struck ? [card] : [] },
+        battle: { enemies: [{ name: 'Test Beetle', entity_id: 'BEETLE_0', hp: struck ? 6 : 12, max_hp: 12 }] } });
+    const rewards = (slot, claimed = false) => state(slot, { state_type: 'rewards',
+        rewards: { can_proceed: claimed, items: claimed ? [] : [{ index: 0, gold_amount: 12 + slot }] } });
+    const cardReward = (slot, choiceId, name) => state(slot, { state_type: 'card_reward', card_reward: {
+        remote_choice: true, choice_id: choiceId, is_ready: true,
+        cards: [{ index: 0, name, type: 'Attack', cost: 1 }],
+        alternatives: [{ option_id: 'Skip', title: 'Skip', is_enabled: true }],
+    } });
+    const lobby = () => sockets.forEach((_, slot) => send(slot, { type: 'lobby', couch_initialized: true,
+        host_session_id: slot === 0 ? 'fixture-0' : null, player_count: 2, slots }));
+    const mainMenu = slot => state(slot, { state_type: 'menu', menu_screen: 'main' });
+
+    const fixture = slot => async page => {
+        await page.route('http://fixture.local/**', async route => {
+            const file = new URL(route.request().url()).pathname.slice(1) || 'index.html';
+            const mime = { 'index.html': 'text/html', 'app.js': 'text/javascript', 'styles.css': 'text/css' }[file];
+            if (!mime) return route.abort();
+            return route.fulfill({ contentType: mime, body: await readFile(new URL(`../../CouchCoopModCode/Web/${file}`, import.meta.url)) });
+        });
+        await page.routeWebSocket('ws://fixture.local/ws', ws => {
+            sockets[slot] = ws;
+            sendQr(slot);
+            function session() {
+                send(slot, { type: 'session', session_id: `fixture-${slot}`, player_slot: slots[slot].claimed ? slot : null,
+                    is_host: slot === 0, character_id: slots[slot].character_id });
+            }
+            ws.onMessage(raw => {
+                const msg = JSON.parse(raw);
+                commands.push({ slot, ...msg });
+                if (msg.type === 'set_qr_overlay') {
+                    qrVisibility = { visible: msg.visible, revision: qrVisibility.revision + 1 };
+                    sockets.forEach((_, i) => sendQr(i));
+                }
+                if (msg.type === 'join') { session(); lobby(); mainMenu(slot); }
+                if (msg.type === 'claim_slot' && msg.slot === slot) {
+                    slots[slot] = { slot, claimed: true, character_id: msg.character_id, name: 'Guest' };
+                    session(); lobby();
+                }
+                if (msg.type === 'start_couch' && slot === 0) both(map);
+                if (msg.type === 'resume_couch' && slot === 0) resumeRequests++;
+                if (msg.action === 'choose_map_node') { votes.add(slot); if (votes.size === 2) both(combat); }
+                if (msg.action === 'play_card') { struck = true; both(combat); }
+                if (msg.action === 'end_turn') { ready.add(slot); if (ready.size === 2) both(s => rewards(s)); else both(combat); }
+                if (msg.action === 'claim_reward') rewards(slot, true);
+                if (msg.action === 'proceed' && !testingShop) { proceeded.add(slot); if (proceeded.size === 2) both(map); }
+            });
+        });
+    };
+
+    const observe = async phone => (await phone.execute({ op: 'observe' })).view;
+    async function until(phone, predicate) {
+        let view = await observe(phone);
+        const deadline = Date.now() + 5000;
+        while (!predicate(view) && Date.now() < deadline) {
+            view = (await phone.execute({ op: 'wait', revision: view.revision, timeout: 1 })).view;
+        }
+        assert.ok(predicate(view), JSON.stringify(view));
+        assert.deepEqual(view.errors, []);
+        return view;
+    }
+    const find = (view, pattern) => view.controls.find(control => pattern.test(control.label));
+    const click = async (phone, view, pattern, op = 'click') => {
+        const control = find(view, pattern);
+        assert.ok(control?.enabled, `Missing enabled control ${pattern}`);
+        const reply = await phone.execute({ op, revision: view.revision, ref: control.ref });
+        assert.equal(reply.status, 'input_sent', JSON.stringify(reply));
+    };
+    try {
+        const host = await openPhone(browser, 'http://fixture.local/', fixture(0));
+        const guest = await openPhone(browser, 'http://fixture.local/', fixture(1));
+        let g = await until(guest, view => !!find(view, /^Player 2 Open/));
+        assert.equal(find(g, /Start Local Run/).enabled, false);
+        assert.equal(find(g, /Resume Couch Session/), undefined);
+        await click(guest, g, /^Show QR on TV$/, 'tap');
+        let h = await until(host, view => find(view, /^Hide QR on TV$/)?.enabled);
+        await click(host, h, /^Hide QR on TV$/);
+        g = await until(guest, view => find(view, /^Show QR on TV$/)?.enabled);
+        assert.ok(commands.some(msg => msg.slot === 1 && msg.type === 'set_qr_overlay' && msg.visible === true));
+        assert.ok(find(g, /^Player 2 Open/));
+        await click(guest, g, /^Player 2 Open/, 'tap');
+        g = await until(guest, view => /Player 2/.test(view.status) || /Claimed by you/.test(view.content));
+        h = await until(host, view => !!find(view, /^Player 2 Guest/));
+        await click(host, h, /^Resume Couch Session$/);
+        h = await until(host, view => !!find(view, /^Resuming…$/));
+        assert.equal(find(h, /^Resuming…$/).enabled, false);
+        assert.equal(find(h, /Start Local Run/).enabled, false);
+        send(0, { type: 'error', command: 'resume_couch', message: 'No saved couch session was found.' });
+        h = await until(host, view => view.content.includes('No saved couch session was found.')
+            && find(view, /^Resume Couch Session$/)?.enabled);
+        await click(host, h, /Start Local Run/);
+        h = await until(host, view => view.screen === 'Choose Your Path');
+        const stale = await guest.execute({ op: 'click', revision: g.revision, ref: 1 });
+        assert.equal(stale.status, 'stale');
+        g = await until(guest, view => view.screen === 'Choose Your Path');
+        await click(host, h, /Monster/);
+        await click(guest, g, /Monster/);
+        h = await until(host, view => !!find(view, /Deal 6 damage/));
+        assert.equal(find(h, /Test Beetle/).enabled, false);
+        await click(host, h, /Strike/);
+        h = await until(host, view => /Choose an enemy for Strike/.test(view.content));
+        await click(host, h, /Test Beetle/, 'tap');
+        h = await until(host, view => /6\/12/.test(view.content));
+        assert.equal(find(h, /Strike/), undefined);
+        assert.ok(commands.some(msg => msg.action === 'play_card' && msg.card_instance_id === 41 && msg.target === 'BEETLE_0'));
+        await click(host, h, /^End Turn$/);
+        await until(host, view => !!find(view, /^Undo End Turn$/));
+        g = await until(guest, view => !!find(view, /^End Turn$/));
+        await click(guest, g, /^End Turn$/);
+        h = await until(host, view => view.screen === 'Rewards');
+        g = await until(guest, view => view.screen === 'Rewards');
+        assert.equal(find(h, /^Proceed$/).enabled, false);
+        assert.equal(find(g, /Gold: 12/), undefined);
+        assert.equal(find(h, /Gold: 13/), undefined);
+        await click(host, h, /Gold: 12/);
+        await click(guest, g, /Gold: 13/);
+        h = await until(host, view => find(view, /^Proceed$/)?.enabled);
+        g = await until(guest, view => find(view, /^Proceed$/)?.enabled);
+        await click(host, h, /^Proceed$/);
+        await click(guest, g, /^Proceed$/);
+        await until(host, view => view.screen === 'Choose Your Path');
+        await until(guest, view => view.screen === 'Choose Your Path');
+
+        // A private choice can report its effect before the final event page.
+        // Neither option should be clickable again during that interval.
+        const event = { event_name: 'This or That?', is_shared: false, body: 'Choose your reward.' };
+        const options = [{ index: 0, title: 'This' }, { index: 1, title: 'That' }];
+        state(1, { state_type: 'event', event: { ...event, options } });
+        g = await until(guest, view => find(view, /^That$/)?.enabled);
+        await click(guest, g, /^That$/);
+        state(1, { state_type: 'event', event: { ...event,
+            options: [options[0], { ...options[1], was_chosen: true }] } });
+        g = await until(guest, view => view.content.includes('Choice submitted.'));
+        assert.equal(find(g, /^This$/).enabled, false);
+        assert.equal(find(g, /^That$/).enabled, false);
+        assert.equal(find(g, /^Continue$/), undefined);
+        state(1, { state_type: 'event', event: { ...event, can_proceed: true, waiting_for_all_players: true } });
+        g = await until(guest, view => !!find(view, /^Continue$/));
+        assert.equal(find(g, /^Continue$/).enabled, false);
+        state(1, { state_type: 'event', event: { ...event, can_proceed: true } });
+        g = await until(guest, view => find(view, /^Continue$/)?.enabled);
+        await click(guest, g, /^Continue$/);
+        await until(guest, view => view.screen === 'Choose Your Path');
+
+        // A private event can replace its options with a fresh page, reusing indexes.
+        const dollRoom = { event_name: 'Doll Room', is_shared: false };
+        const dollEntry = [{ index: 0, title: 'Choose between two' }];
+        state(0, { state_type: 'event', event: { ...dollRoom, event_page_id: 51, options: dollEntry } });
+        h = await until(host, view => find(view, /^Choose between two$/)?.enabled);
+        await click(host, h, /^Choose between two$/);
+        state(0, { state_type: 'event', event: { ...dollRoom, event_page_id: 51, is_resolving: true, options: dollEntry } });
+        await until(host, view => find(view, /^Choose between two$/)?.enabled === false);
+        const dolls = [{ index: 0, title: 'Daughter of the Wind' }, { index: 1, title: 'Mr. Struggles' }];
+        state(0, { state_type: 'event', event: { ...dollRoom, event_page_id: 52, is_choice_submitted: false, options: dolls } });
+        h = await until(host, view => find(view, /^Daughter of the Wind$/)?.enabled);
+        assert.equal(find(h, /^Mr. Struggles$/).enabled, true);
+        await click(host, h, /^Daughter of the Wind$/);
+        state(0, { state_type: 'event', event: { ...dollRoom, event_page_id: 52, is_choice_submitted: true, options: dolls } });
+        h = await until(host, view => view.content.includes('Choice submitted.'));
+        assert.equal(find(h, /^Mr. Struggles$/).enabled, false);
+        assert.deepEqual(commands.filter(msg => msg.slot === 0 && msg.action === 'choose_event_option')
+            .map(({ event_page_id, index }) => [event_page_id, index]), [[51, 0], [52, 0]]);
+
+        // One slot's private removal doesn't replace the other slot's shop.
+        testingShop = true;
+        const removal = { prompt: 'Remove a card', remote_choice: true, choice_id: 61,
+            cards: [{ ...card, name: 'Private Removal Card' }] };
+        const inventory = { can_proceed: true, purchase_busy: false,
+            items: [{ index: 0, name: 'Shop Test Card', price: 25, can_afford: true, is_stocked: true }] };
+        state(0, { state_type: 'card_select', card_select: removal });
+        state(1, { state_type: 'shop', shop: inventory });
+        await until(host, view => !!find(view, /Private Removal Card/));
+        g = await until(guest, view => find(view, /Shop Test Card/)?.enabled);
+        assert.equal(find(g, /Private Removal Card/), undefined);
+        await click(guest, g, /Shop Test Card/);
+        state(1, { state_type: 'shop', shop: { ...inventory,
+            items: [{ ...inventory.items[0], is_stocked: false }] } });
+        g = await until(guest, view => find(view, /Shop Test Card/)?.enabled === false);
+        await click(guest, g, /^Leave$/);
+        state(1, { state_type: 'shop_waiting', message: 'Waiting for the other local players to leave the shop.' });
+        await until(guest, view => view.screen === 'Shop Waiting');
+        h = await until(host, view => find(view, /Private Removal Card/)?.enabled);
+        await click(host, h, /Private Removal Card/);
+        assert.ok(commands.some(msg => msg.slot === 1 && msg.action === 'shop_purchase'));
+        assert.ok(commands.some(msg => msg.slot === 0 && msg.action === 'select_card' && msg.choice_id === 61));
+
+        state(1, { state_type: 'hand_select', hand_select: { prompt: 'Choose a card to Discard.',
+            remote_choice: true, choice_id: 62, cards: [{ ...card, name: 'Discard Test Card' }] } });
+        g = await until(guest, view => find(view, /Discard Test Card/)?.enabled);
+        await click(guest, g, /Discard Test Card/);
+        rewards(1);
+        g = await until(guest, view => view.screen === 'Rewards' && find(view, /Gold: 13/)?.enabled);
+        assert.equal(find(g, /Discard Test Card/), undefined);
+        await click(guest, g, /Gold: 13/);
+        await until(guest, view => find(view, /^Proceed$/)?.enabled);
+        assert.ok(commands.some(msg => msg.slot === 1 && msg.action === 'select_card' && msg.choice_id === 62));
+        assert.equal(commands.findLast(msg => msg.slot === 1 && msg.action === 'claim_reward').choice_id, undefined);
+
+        cardReward(0, 41, 'Private Host Card');
+        cardReward(1, 42, 'Private Guest Card');
+        h = await until(host, view => find(view, /Private Host Card/)?.enabled);
+        g = await until(guest, view => find(view, /Private Guest Card/)?.enabled);
+        assert.equal(find(h, /Private Guest Card/), undefined);
+        assert.equal(find(g, /Private Host Card/), undefined);
+        await click(guest, g, /Private Guest Card/, 'tap');
+        g = await until(guest, view => view.content.includes('Resolving your card reward'));
+        assert.equal(find(g, /Private Guest Card/).enabled, false);
+        assert.equal(find(g, /^Skip$/).enabled, false);
+        await click(host, h, /^Skip$/);
+        h = await until(host, view => !find(view, /^Skip$/)?.enabled);
+        assert.equal(find(h, /Private Host Card/).enabled, false);
+        assert.deepEqual(commands.filter(msg => msg.action?.startsWith('select_card_reward'))
+            .map(({ slot, action, choice_id, card_index, option_id }) => ({ slot, action, choice_id, card_index, option_id })), [
+            { slot: 1, action: 'select_card_reward', choice_id: 42, card_index: 0, option_id: undefined },
+            { slot: 0, action: 'select_card_reward_alternative', choice_id: 41, card_index: undefined, option_id: 'Skip' },
+        ]);
+        cardReward(1, 43, 'New Guest Card');
+        await until(guest, view => find(view, /New Guest Card/)?.enabled);
+        assert.equal(find(await observe(host), /^Skip$/).enabled, false);
+
+        both(mainMenu);
+        h = await until(host, view => find(view, /^Resume Couch Session$/)?.enabled);
+        await click(host, h, /^Resume Couch Session$/, 'tap');
+        await until(host, view => !!find(view, /^Resuming…$/));
+        send(0, { type: 'notice', command: 'resume_couch', message: 'Resumed saved couch session.' });
+        both(map);
+        assert.equal(find(await until(host, view => view.screen === 'Choose Your Path'), /^Resume Couch Session$/), undefined);
+        await until(guest, view => view.screen === 'Choose Your Path');
+        assert.equal(resumeRequests, 2);
+        assert.deepEqual(commands.filter(msg => msg.type === 'resume_couch'), [
+            { slot: 0, type: 'resume_couch' }, { slot: 0, type: 'resume_couch' },
+        ]);
+    } finally { await browser.close(); }
+});
+
+test('covered controls are not force-clicked', async () => {
+    const browser = await chromium.launch();
+    try {
+        const phone = await openPhone(browser, 'http://fixture.local/', page => page.route('http://fixture.local/', route => route.fulfill({
+            contentType: 'text/html',
+            body: `<main id="content"><button onclick="this.textContent='Clicked'">Continue</button></main>
+                <div style="position:fixed;inset:0;z-index:1"></div>`,
+        })));
+        const { view } = await phone.execute({ op: 'observe' });
+        assert.equal(view.controls[0].enabled, true);
+        const reply = await phone.execute({ op: 'click', revision: view.revision, ref: view.controls[0].ref });
+        assert.equal(reply.status, 'input_unverified');
+        assert.equal(reply.view.controls[0].label, 'Continue');
+    } finally { await browser.close(); }
+});

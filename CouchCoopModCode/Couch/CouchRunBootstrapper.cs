@@ -13,6 +13,7 @@ using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Multiplayer.Game.Lobby;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
+using MegaCrit.Sts2.Core.Platform;
 using MegaCrit.Sts2.Core.Random;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
@@ -21,12 +22,13 @@ using MegaCrit.Sts2.Core.Unlocks;
 
 namespace CouchCoopMod.CouchCoopModCode.Couch;
 
-public partial class CouchRunBootstrapper : Node, IStartRunLobbyListener
+public partial class CouchRunBootstrapper : Node, IStartRunLobbyListener, ILoadRunLobbyListener
 {
     private const ushort LocalPort = 33771;
     private readonly ConcurrentQueue<Func<Task>> _mainThreadJobs = new();
     private StartRunLobby? _lobby;
     private NetHostGameService? _netService;
+    private bool _resumeOnMainMenu;
 
     public static CouchRunBootstrapper? Instance { get; private set; }
     public bool IsStarting { get; private set; }
@@ -34,6 +36,7 @@ public partial class CouchRunBootstrapper : Node, IStartRunLobbyListener
     public override void _Ready()
     {
         Instance = this;
+        _resumeOnMainMenu = OS.GetCmdlineUserArgs().Contains("--couch-resume");
         SetProcess(true);
     }
 
@@ -50,6 +53,101 @@ public partial class CouchRunBootstrapper : Node, IStartRunLobbyListener
 
         while (_mainThreadJobs.TryDequeue(out var job))
             TaskHelper.RunSafely(job());
+
+        if (_resumeOnMainMenu && NGame.Instance?.MainMenu is { } menu && menu.IsNodeReady())
+        {
+            _resumeOnMainMenu = false;
+            TaskHelper.RunSafely(ResumeSavedCouchRunFromLaunch(menu));
+        }
+    }
+
+    private async Task ResumeSavedCouchRunFromLaunch(Node menu)
+    {
+        var result = await ResumeSavedCouchRun(menu);
+        if (result.TryGetValue("error", out var error))
+            MainFile.Logger.Warn($"Couch resume: {error}", 0);
+    }
+
+    public Task<Dictionary<string, object?>> ResumeCouchRunAsync()
+    {
+        var completion = new TaskCompletionSource<Dictionary<string, object?>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _mainThreadJobs.Enqueue(async () =>
+        {
+            try
+            {
+                completion.SetResult(await ResumeSavedCouchRun(NGame.Instance?.MainMenu));
+            }
+            catch (Exception ex)
+            {
+                MainFile.Logger.Warn($"Couch resume failed: {ex}", 0);
+                completion.SetResult(Error("Could not resume the couch save. See the game log for details."));
+            }
+        });
+        return completion.Task;
+    }
+
+    private async Task<Dictionary<string, object?>> ResumeSavedCouchRun(Node? menu)
+    {
+        // Let the main menu finish its deferred startup work first.
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        var game = NGame.Instance;
+        if (IsStarting || RunManager.Instance.IsInProgress)
+            return Error("A run is already starting or in progress.");
+        if (game == null || menu == null || !ReferenceEquals(game.MainMenu, menu) || !menu.IsNodeReady())
+            return Error("Wait until the game reaches the main menu before resuming couch co-op.");
+
+        IsStarting = true;
+        LoadRunLobby? lobby = null;
+        try
+        {
+            if (!SaveManager.Instance.HasMultiplayerRunSave)
+                return Error("No saved couch session was found in the current profile.");
+
+            var read = SaveManager.Instance.LoadAndCanonicalizeMultiplayerRunSave(1);
+            if (!read.Success || read.SaveData is not { } save || save.PlatformType != PlatformType.None
+                || save.Players.Count is < 2 or > 4
+                || !save.Players.Select(p => p.NetId).SequenceEqual(Enumerable.Range(1, save.Players.Count).Select(i => (ulong)i)))
+            {
+                return Error($"No compatible couch save could be loaded in the current profile ({read.Status}).");
+            }
+
+            var runState = RunState.FromSerializable(save);
+            Cleanup(disconnectSession: true);
+            _netService = new NetHostGameService(PeerVersionInfo.LocalDefault());
+            var hostError = _netService.StartENetHost(LocalPort, save.Players.Count);
+            if (hostError.HasValue || _netService.NetId != 1)
+                throw new InvalidOperationException("Could not recreate the saved couch host.");
+
+            lobby = new LoadRunLobby(_netService, this, save);
+            foreach (var player in save.Players)
+                lobby.Players.Add(new LoadRunLobbyPlayer { id = player.NetId, isReady = true, isModded = true });
+
+            await RunManager.Instance.SetUpSavedMultiplayer(runState, lobby);
+            if (RunManager.Instance.CombatStateSynchronizer is { } sync)
+                sync.IsDisabled = true;
+            await game.LoadRun(runState, save.PreFinishedRoom);
+            lobby.CleanUp(disconnectSession: false);
+            MainFile.Logger.Info($"Couch resume: loaded saved run with {save.Players.Count} players.", 0);
+            return new Dictionary<string, object?>
+            {
+                ["status"] = "ok",
+                ["message"] = "Resumed saved couch session.",
+                ["player_count"] = save.Players.Count
+            };
+        }
+        catch (Exception ex)
+        {
+            MainFile.Logger.Warn($"Couch resume failed: {ex}", 0);
+            lobby?.CleanUp(disconnectSession: true);
+            Cleanup(disconnectSession: true);
+            if (RunManager.Instance.IsInProgress)
+                await game.ReturnToMainMenu();
+            return Error("Could not resume the couch save. See the game log for details.");
+        }
+        finally
+        {
+            IsStarting = false;
+        }
     }
 
     public Task<Dictionary<string, object?>> StartCouchRunAsync(int playerCount, IReadOnlyList<string>? characterIds = null, string? seed = null)
@@ -172,17 +270,17 @@ public partial class CouchRunBootstrapper : Node, IStartRunLobbyListener
         {
             Cleanup(disconnectSession: true);
 
-            _netService = new NetHostGameService();
+            _netService = new NetHostGameService(PeerVersionInfo.LocalDefault());
             var hostError = _netService.StartENetHost(LocalPort, playerCount);
             if (hostError.HasValue)
                 return Error($"Could not start local ENet host on port {LocalPort}: {hostError.Value.GetReason()}");
 
-            _lobby = new StartRunLobby(GameMode.Standard, _netService, this, playerCount);
+            _lobby = new StartRunLobby(GameMode.Standard, false, _netService, this, playerCount);
             var unlockState = SaveManager.Instance.GenerateUnlockStateFromProgress().ToSerializable();
             var maxAscension = SaveManager.Instance.Progress.MaxMultiplayerAscension;
             var characters = ResolveCharacters(characterIds, playerCount);
 
-            var localPlayer = _lobby.AddLocalHostPlayer(new UnlockState(SaveManager.Instance.Progress), maxAscension);
+            var localPlayer = _lobby.AddLocalHostPlayer(new UnlockState(SaveManager.Instance.Progress), maxAscension, 0);
             if (localPlayer == null)
                 return Error("Could not add local host player.");
 
@@ -192,19 +290,19 @@ public partial class CouchRunBootstrapper : Node, IStartRunLobbyListener
                 var existingIndex = _lobby.Players.FindIndex(p => p.id == playerId || p.slotId == slot);
                 var value = existingIndex >= 0
                     ? _lobby.Players[existingIndex]
-                    : new LobbyPlayer
+                    : new StartRunLobbyPlayer
                     {
                         id = playerId,
                         slotId = slot,
                         unlockState = unlockState,
-                        maxMultiplayerAscensionUnlocked = maxAscension
+                        maxStandardAscension = maxAscension
                     };
 
                 value.id = playerId;
                 value.slotId = slot;
                 value.character = characters[slot];
                 value.unlockState = unlockState;
-                value.maxMultiplayerAscensionUnlocked = maxAscension;
+                value.maxStandardAscension = maxAscension;
                 value.isReady = true;
 
                 if (existingIndex >= 0)
@@ -224,6 +322,7 @@ public partial class CouchRunBootstrapper : Node, IStartRunLobbyListener
                 acts.Select(a => a.ToMutable()).ToList(),
                 Array.Empty<ModifierModel>(),
                 GameMode.Standard,
+                false,
                 0,
                 seed);
 
@@ -372,17 +471,23 @@ public partial class CouchRunBootstrapper : Node, IStartRunLobbyListener
         };
     }
 
-    public void PlayerConnected(LobbyPlayer player)
+    public void PlayerConnected(StartRunLobbyPlayer player)
     {
         MainFile.Logger.Info($"Couch player connected: slot={player.slotId} id={player.id} character={player.character.Id.Entry}", 0);
     }
 
-    public void PlayerChanged(LobbyPlayer player, bool isRandomCharacterResolution) { }
+    public void PlayerChanged(StartRunLobbyPlayer player) { }
     public void AscensionChanged() { }
     public void SeedChanged() { }
     public void ModifiersChanged() { }
+    public void GameModeChanged() { }
     public void MaxAscensionChanged() { }
-    public void RemotePlayerDisconnected(LobbyPlayer player) { }
+    public void RemotePlayerDisconnected(StartRunLobbyPlayer player) { }
     public void BeginRun(string seed, List<ActModel> acts, IReadOnlyList<ModifierModel> modifiers) { }
     public void LocalPlayerDisconnected(NetErrorInfo info) { }
+    void ILoadRunLobbyListener.PlayerConnected(LoadRunLobbyPlayer player) { }
+    void ILoadRunLobbyListener.RemotePlayerDisconnected(ulong playerId) { }
+    Task<bool> ILoadRunLobbyListener.ShouldAllowRunToBegin() => Task.FromResult(false);
+    void ILoadRunLobbyListener.BeginRun() { }
+    void ILoadRunLobbyListener.PlayerReadyChanged(ulong playerId) { }
 }

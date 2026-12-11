@@ -542,6 +542,11 @@ Merchant:
   `SyncLocalGoldLost`, `SyncLocalObtainedCard`, `SyncLocalObtainedRelic`,
   `SyncLocalObtainedPotion`.
 - `MerchantRoom.Exit` writes unpicked shop choices to history.
+- In Steam build `27301894`, `MerchantRoom.BeforeExit` waits for each player's
+  merchant-exit signal before clearing inventories. Couch guests have no
+  remote game client to send that signal. After all local players leave the
+  shop and purchases finish, the bridge marks only couch guests ready in the
+  native synchronizer. The host's native exit and map voting still run normally.
 - Hooks include `ModifyMerchantCardPool`, `ModifyMerchantCardRarity`,
   `ModifyMerchantCardCreationResults`, `ModifyMerchantPrice`,
   `ShouldAllowMerchantCardRemoval`, `ShouldRefillMerchantEntry`,
@@ -860,4 +865,3 @@ Events/ancients:
   pool before the pool is frozen by `ModHelper.ConcatModelsFromMods`.
 - Avoid changing state in visual-only nodes unless the source flow already does
   so. Most durable state belongs in `RunState`, models, commands, or actions.
-

@@ -30,15 +30,37 @@ body {
 
 /* --- Status Bar --- */
 
+#game-header {
+    display: flex;
+    align-items: center;
+    background: #1a1a2e;
+}
+
 #status-bar {
+    flex: 1;
     display: flex;
     align-items: center;
     gap: 0.75rem;
     padding: 0.5rem 0.75rem;
-    background: #1a1a2e;
     font-size: 0.85rem;
     flex-wrap: wrap;
 }
+
+#qr-overlay-button {
+    flex: none;
+    margin: 0.25rem 0.5rem 0.25rem 0;
+    min-height: 44px;
+    padding: 0.3rem 0.5rem;
+    border: 1px solid #4c4c72;
+    border-radius: 6px;
+    background: #25253f;
+    color: #eee;
+    font: inherit;
+    font-size: 0.8rem;
+    cursor: pointer;
+}
+
+#qr-overlay-button:disabled { opacity: 0.55; cursor: default; }
 
 .hp { color: #e94560; font-weight: 700; }
 .energy { color: #f5c542; font-weight: 700; }
@@ -47,6 +69,12 @@ body {
 .gold { color: #f0c040; }
 .floor { color: #888; margin-left: auto; }
 .conn { color: #f5c542; }
+#action-notice:not(:empty) {
+    background: #3a2230;
+    color: #ffd1dc;
+    padding: 0.5rem 0.75rem;
+    font-size: 0.82rem;
+}
 .screen-chip {
     color: #ddd;
     font-weight: 700;
@@ -329,6 +357,15 @@ body {
 
 .card-name { font-weight: 600; font-size: 0.8rem; padding-right: 1.5rem; }
 .card-desc { font-size: 0.7rem; color: #aaa; margin-top: 0.2rem; line-height: 1.3; }
+.card-preview {
+    margin-top: 0.4rem;
+    padding-top: 0.35rem;
+    border-top: 1px solid #626287;
+    color: #e0e0e0;
+    font-size: 0.7rem;
+    line-height: 1.3;
+}
+.preview-options { margin-top: 0.25rem; color: #aaa; }
 
 /* --- Action Bar --- */
 
