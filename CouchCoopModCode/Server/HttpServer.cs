@@ -292,6 +292,9 @@ public class HttpServer
     private async Task BroadcastLobbyAsync()
     {
         foreach (var session in _wsHandler.Sessions)
+            if (!session.IsSpectator && session.PlayerSlot is int slot)
+                CouchPlayerNames.Remember(slot, session.Name);
+        foreach (var session in _wsHandler.Sessions)
             await SendLobbyAsync(session);
     }
 
@@ -533,6 +536,7 @@ public class HttpServer
         _hostSessionId = null;
         _couchPlayerCount = 2;
         _wsHandler.ClearKnownSessionAssignments();
+        CouchPlayerNames.Clear();
 
         foreach (var connectedSession in _wsHandler.Sessions)
         {

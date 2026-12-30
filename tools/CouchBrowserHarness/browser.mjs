@@ -5,15 +5,16 @@ const controls = 'button, a[href], input:not([type=hidden]), select, textarea, s
 
 export async function readDom(page, refs = false) {
     const raw = await page.evaluateHandle(selector => {
-        const visible = el => el?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && !el.closest('[inert], [aria-hidden=true]');
+        const modal = document.querySelector('dialog:modal');
+        const visible = el => el?.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && !el.closest('[inert], [aria-hidden=true]') && (!modal || modal.contains(el));
         const compact = text => (text ?? '').replace(/\s+/g, ' ').trim();
         const text = (el, limit) => visible(el) ? el.innerText.trim().slice(0, limit) : '';
         const elements = [...document.querySelectorAll(selector)].filter(visible);
         return { elements, view: {
-            screen: text(document.querySelector('.screen-title'), 200),
+            screen: text(modal?.querySelector('h2') || document.querySelector('.screen-title'), 200),
             status: text(document.querySelector('#status-bar'), 500),
             notice: text(document.querySelector('#action-notice'), 500),
-            content: text(document.querySelector('#content'), 4000) || text(document.querySelector('#connecting'), 4000),
+            content: text(modal?.querySelector('#reference-body') || document.querySelector('#content'), 4000) || text(document.querySelector('#connecting'), 4000),
             controls: elements.map((el, i) => ({
                 ref: i + 1,
                 kind: el.getAttribute('role') || (el.matches('.card') ? 'card' : el.matches('.enemy') ? 'enemy' : el.tagName.toLowerCase()),

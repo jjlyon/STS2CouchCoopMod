@@ -189,7 +189,10 @@ public class WebSocketHandler
         switch (type)
         {
             case "join":
-                session.Name = ReadString(doc.RootElement, "name") ?? session.Name;
+                var name = ReadString(doc.RootElement, "name")?.Trim();
+                if (!string.IsNullOrEmpty(name))
+                    session.Name = string.Concat(name.Where(c => !char.IsControl(c)).Take(32)).Trim() is { Length: > 0 } safeName
+                        ? safeName : session.Name;
                 session.CharacterId = NormalizeCharacterId(ReadString(doc.RootElement, "character_id")) ?? session.CharacterId;
                 _knownSessions[session.SessionId] = session;
                 await SendSessionAsync(session);

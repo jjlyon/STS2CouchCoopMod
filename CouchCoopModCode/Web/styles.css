@@ -1042,3 +1042,102 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px 
 @media (prefers-reduced-motion: reduce) {
     .card, .hp-fill { transition: none; }
 }
+
+/* NCard's 300×422 frame starts at (-150,-211); cost art starts at
+   (-166,-227) (64px energy) and (-186,-189) (58px star). */
+.card-face { z-index: 0; }
+.card-cost {
+    inset: -6.4% auto auto -5.33%; width: 21.33%; aspect-ratio: 1;
+    min-width: 0; min-height: 0; padding: 0; background: none; isolation: isolate;
+    font-size: clamp(.62rem, 2.9vw, 1.16rem); z-index: 4;
+}
+.card-cost.star-cost { inset: 8.8% auto auto -12%; width: 19.33%; z-index: 5; }
+.card-cost .resource-icon { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; }
+.resource-icon { width: 1em; height: 1em; object-fit: contain; vertical-align: -.14em; }
+.status-player-name { color: var(--paper); max-width: 8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+#run-nav, #reference-tabs, .potion-belt, .combat-pile-shortcuts {
+    display: flex; flex-wrap: wrap; align-items: center; gap: .32rem;
+}
+#run-nav { flex: none; justify-content: center; padding: .25rem .35rem max(.35rem, env(safe-area-inset-bottom)); background: #17121bf5; }
+#run-nav:empty, #reference-tabs:empty, .potion-belt:empty { display: none; }
+#run-nav .mini-btn { min-height: 2.1rem; white-space: nowrap; }
+.potion-belt { margin-bottom: .3rem; }
+.potion-quick { display: inline-flex; align-items: center; justify-content: center; min-height: 2rem; min-width: 2.15rem; gap: .25rem; }
+.potion-quick .phone-art { width: 1.35rem; height: 1.35rem; object-fit: contain; }
+.potion-quick .phone-art + span { display: none; }
+.potion-quick.empty-slot { font-size: .72rem; padding-inline: .25rem; border: 1px dashed var(--line); border-radius: .3rem; }
+#reference-dialog {
+    background: #221b28; color: var(--paper); border: 1px solid var(--line);
+    padding: 0; width: min(100%, 50rem); max-width: 100%; height: 100dvh; max-height: 100dvh;
+    overscroll-behavior: contain;
+}
+#reference-dialog[open] { display: flex; flex-direction: column; }
+#reference-dialog::backdrop { background: #0b0812b8; }
+#reference-dialog > header { flex: none; display: flex; align-items: center; gap: 1rem; padding: .65rem; border-bottom: 1px solid var(--line); }
+#reference-title { margin: 0; font: 700 1.25rem/1.15 var(--display); }
+#reference-tabs { flex: none; padding: .35rem .65rem; }
+#reference-tabs [aria-pressed='true'] { color: #161017; background: var(--gold); }
+#reference-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: .65rem 1.2rem max(.75rem, env(safe-area-inset-bottom)); }
+#reference-dialog.potion-sheet { position: fixed; inset: auto 0 0; margin: 0 auto; width: min(100%, 38rem); height: auto; max-height: 65dvh; border-radius: 1rem 1rem 0 0; }
+.potion-description .phone-art { width: 2.4rem; height: 2.4rem; object-fit: contain; vertical-align: middle; margin-right: .5rem; }
+.reference-sort { display: block; margin-bottom: 1rem; }
+.reference-cards, .reference-relics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem 1.3rem; }
+.inspect-card { display: block; background: none; border: none; color: inherit; padding: 0; text-align: inherit; }
+.inspect-card .card { min-height: 100%; }
+.reference-card-inspect { width: min(70%, 15rem); margin: 1.1rem auto; }
+.reference-relics article { border: 1px solid var(--line); border-radius: .5rem; padding: .55rem; }
+.reference-relics .phone-art { width: 1.9rem; height: 1.9rem; vertical-align: middle; margin-right: .3rem; }
+.reference-map-board { width: calc(100% * var(--map-zoom, 1)); }
+.reference-map-board .map-board { width: 100%; max-width: none; }
+.map-cell.current { outline: 2px solid #ad552c; outline-offset: 2px; }
+.reference-map-board .map-cell { cursor: default; }
+
+/* Gameplay uses one battlefield row and a separate compact hand, not the card-picker grid. */
+.combat-scene #content { display: flex; flex-direction: column; overflow: hidden; min-height: 0; }
+.combat-scene #action-bar { flex-wrap: wrap; padding-block: .3rem; }
+.combat-pile-shortcuts { flex: 1 0 auto; }
+.combat-pile-shortcuts .mini-btn { white-space: nowrap; }
+.combat-scene .player-powers { max-height: 1.65rem; overflow: auto; flex: none; }
+.battlefield { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.target-row { display: flex; justify-content: center; align-items: stretch; flex: none; gap: clamp(.18rem, 1vw, .55rem); }
+.target-row .enemy {
+    flex: 1 1 0; min-width: 0; max-width: 12rem; margin: 0; padding: .22rem;
+    background: #231b30; color: var(--paper); animation: none;
+}
+.target-row .enemy-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: clamp(.65rem, 3vw, 1rem); }
+.target-row .enemy-stats { font-size: .72rem; }
+.target-row .enemy-powers { max-height: 1.15rem; overflow: hidden; margin-top: 0; }
+.target-row .intent { padding-inline: .2rem; }
+.target-row .enemy-portrait, .player-target-art { display: block; width: 100%; height: clamp(1.8rem, 10dvh, 6rem); object-fit: contain; }
+.combat-play-area { display: grid; flex: 1; min-height: 0; position: relative; padding: .3rem 0; }
+.combat-drop-zone { width: 100%; min-height: 0; border: 2px dashed var(--gold); background: #4c382a70; }
+.target-row .drop-hover, .combat-drop-zone.drop-hover { outline: 2px solid #fff3ae; outline-offset: -2px; background: #58432c; }
+.tap-preview { position: absolute; pointer-events: none; z-index: 7; bottom: 100%; left: 50%; translate: -50% 0; width: clamp(6.7rem, 24vw, 10rem); }
+.combat-play-area:has(.combat-drop-zone) .tap-preview { bottom: 85%; }
+.combat-hand {
+    display: flex; flex: none; flex-wrap: nowrap; justify-content: center; align-items: end;
+    padding: .5rem .65rem .2rem; touch-action: none; user-select: none;
+    --hand-card: clamp(4rem, 19vw, 8rem); --hand-step: min(var(--hand-card), calc((100% - var(--hand-card)) / max(1, var(--hand-count) - 1)));
+}
+.combat-hand .card {
+    display: block; color: var(--paper); flex: 0 0 var(--hand-card); width: var(--hand-card); border: 0;
+    height: clamp(3.8rem, 14dvh, 7.5rem); padding: 0; overflow: visible; touch-action: none;
+}
+.combat-hand .card + .card { margin-left: calc(var(--hand-step) - var(--hand-card)); }
+.combat-hand .card-face { position: absolute; inset: 0 0 auto; }
+.combat-hand .card.selected, .combat-hand .card.drag-origin { z-index: 6; transform: translateY(-.32rem); }
+.combat-hand .card.drag-origin { opacity: .5; }
+.combat-hand .card-desc { display: none; }
+.combat-hand .card-name { font-size: clamp(.56rem, 2vw, .8rem); }
+.drag-preview { position: fixed; pointer-events: none; z-index: 200; width: clamp(7.5rem, 33vw, 10rem); max-height: 50dvh; }
+.drag-preview .card { box-shadow: 0 5px 16px #000e; }
+.drag-preview .card-desc, .tap-preview .card-desc { font-size: clamp(.72rem, 2.5vw, .91rem); }
+.drag-target-label { display: block; text-align: center; color: #fff3ae; background: #211921; border-radius: .3rem; margin-bottom: .2rem; }
+
+@media (max-height: 480px) {
+    .combat-scene .player-powers, .combat-scene .enemy-powers { display: none; }
+    .combat-scene #content { padding-block: .2rem; }
+    .combat-hand .card { height: 3.75rem; }
+    .combat-hand { --hand-card: clamp(3.75rem, 12vw, 6rem); }
+}

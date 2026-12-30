@@ -11,11 +11,16 @@ test('two phone contexts drive the real frontend through lobby, combat, and priv
     const slots = [{ slot: 0, claimed: true, character_id: 'Ironclad' }, { slot: 1, claimed: false }];
     const card = { id: 'STRIKE_IRONCLAD', name: 'Strike', type: 'Attack', frame_palette: 'card_frame_red', cost: 1, description: 'Deal 6 damage.',
         can_play: true, target_type: 'AnyEnemy', card_instance_id: 41 };
+    const defend = { ...card, name: 'Defend', type: 'Skill', target_type: 'Self', card_instance_id: 42, description: 'Gain 5 Block.' };
+    const ally = { ...defend, name: 'Aid', target_type: 'AnyAlly', card_instance_id: 43, star_cost: '0', energy_color: 'regent', description: 'Gain [regent_energy_icon.png] and [star_icon.png].' };
     const send = (slot, data) => sockets[slot].send(JSON.stringify(data));
     const state = (slot, state) => send(slot, { type: 'state', state });
     const both = fn => [0, 1].forEach(fn);
     const votes = new Set();
-    const map = slot => state(slot, { state_type: 'map', map: {
+    const map = slot => state(slot, { state_type: 'map', player: { deck: [card, ally], deck_count: 2 }, reference_map: {
+        visited: [{ col: 1, row: 0 }], next_options: [{ col: 0, row: 1 }],
+        nodes: [{ col: 1, row: 0, type: 'ancient', children: [[0, 1]] }, { col: 0, row: 1, type: 'monster', children: [] }],
+    }, map: {
         votes: [...votes].map(slot => ({ slot, character_id: 'Ironclad', voted: true, vote_col: 0, vote_row: 1 })),
         visited: [{ col: 1, row: 0 }],
         next_options: [{ col: 0, row: 1, type: 'monster', index: 0 }, { col: 1, row: 2, type: 'RestSite', index: 1 }],
@@ -33,9 +38,11 @@ test('two phone contexts drive the real frontend through lobby, combat, and priv
     let qrVisibility = { visible: false, revision: 0 };
     const sendQr = slot => send(slot, { type: 'qr_overlay', ...qrVisibility });
     let struck = false;
+    const played = new Set();
     const combat = slot => state(slot, { state_type: 'monster', run: { floor: 1 },
         player: { hp: 75, max_hp: 75, gold: 0, energy: slot === 0 && struck ? 2 : 3, max_energy: 3,
-            can_end_turn: !ready.has(slot), is_ready_to_end_turn: ready.has(slot), hand: slot === 0 && !struck ? [card] : [] },
+            can_end_turn: !ready.has(slot), is_ready_to_end_turn: ready.has(slot), hand: slot === 0 ? [card, defend, ally].filter(c => !played.has(c.card_instance_id)) : [] },
+        player_targets: [{ name: 'Guest', character: 'The Regent', character_id: 'regent', entity_id: 'player_2', hp: 70, max_hp: 70 }],
         battle: { enemies: [{ name: 'Test Beetle', entity_id: 'BEETLE_0', hp: struck ? 6 : 12, max_hp: 12,
             intents: [{ type: 'Attack', label: '12' }], status: [{ id: 'STRENGTH_POWER', name: 'Strength', amount: 2 }] }] } });
     const rewards = (slot, claimed = false) => state(slot, { state_type: 'rewards',
@@ -68,7 +75,7 @@ test('two phone contexts drive the real frontend through lobby, combat, and priv
             }
             ws.onMessage(raw => {
                 const msg = JSON.parse(raw);
-                commands.push({ slot, ...msg });
+                commands.push({ slot, ...msg, ...(msg.action === 'use_potion' ? { phoneSlot: slot } : {}) });
                 if (msg.type === 'set_qr_overlay') {
                     qrVisibility = { visible: msg.visible, revision: qrVisibility.revision + 1 };
                     sockets.forEach((_, i) => sendQr(i));
@@ -85,7 +92,7 @@ test('two phone contexts drive the real frontend through lobby, combat, and priv
                     if (votes.size === 2) { votes.clear(); both(combat); }
                     else both(map);
                 }
-                if (msg.action === 'play_card') { struck = true; both(combat); }
+                if (msg.action === 'play_card') { played.add(msg.card_instance_id); struck ||= msg.card_instance_id === 41; both(combat); }
                 if (msg.action === 'end_turn') { ready.add(slot); if (ready.size === 2) both(s => rewards(s)); else both(combat); }
                 if (msg.action === 'claim_reward') rewards(slot, true);
                 if (msg.action === 'proceed' && !testingShop) { proceeded.add(slot); if (proceeded.size === 2) both(map); }
@@ -108,7 +115,12 @@ test('two phone contexts drive the real frontend through lobby, combat, and priv
     const click = async (phone, view, pattern, op = 'click') => {
         const control = find(view, pattern);
         assert.ok(control?.enabled, `Missing enabled control ${pattern}`);
-        const reply = await phone.execute({ op, revision: view.revision, ref: control.ref });
+        let reply = await phone.execute({ op, revision: view.revision, ref: control.ref });
+        if (reply.status === 'stale') {
+            const current = find(reply.view, pattern);
+            assert.ok(current?.enabled);
+            reply = await phone.execute({ op, revision: reply.view.revision, ref: current.ref });
+        }
         assert.equal(reply.status, 'input_sent', JSON.stringify(reply));
     };
     try {
@@ -147,18 +159,35 @@ test('two phone contexts drive the real frontend through lobby, combat, and priv
         assert.equal(await host.page.locator('.map-links path').count(), 2);
         assert.equal(await host.page.locator('.map-links path.available').count(), 1);
         assert.ok(await host.page.getByRole('button', { name: 'Shop', exact: true }).isDisabled());
+        const beforeReferences = commands.length;
+        await host.page.getByRole('button', { name: 'Map', exact: true }).click();
+        assert.equal(await host.page.locator('dialog .map-cell[onclick]').count(), 0);
+        assert.equal(await guest.page.locator('dialog[open]').count(), 0);
+        await host.page.getByRole('button', { name: '‹ Back' }).click();
+        await host.page.locator('#run-nav').getByRole('button', { name: /Deck 2/ }).click();
+        await host.page.getByRole('button', { name: 'Inspect Aid' }).click();
+        assert.equal(await host.page.locator('dialog .star-cost').innerText(), '0');
+        assert.equal(await host.page.locator('dialog .card-desc img').count(), 2);
+        assert.ok(await host.page.locator('dialog .card').evaluate(el => {
+            const star = el.querySelector('.star-cost').getBoundingClientRect();
+            const energy = el.querySelector('.energy-cost').getBoundingClientRect();
+            return star.x < energy.x && star.y > energy.y;
+        }));
+        await host.page.getByRole('button', { name: '‹ Back' }).click();
+        assert.equal(commands.length, beforeReferences);
         await click(host, h, /Monster/);
         g = await until(guest, view => !!find(view, /Monster; votes: Player 1/));
         assert.equal(await guest.page.locator('.map-cell .vote-badge').innerText(), 'P1');
         assert.equal(await guest.page.locator('.choices .vote-badge').innerText(), 'P1');
         await click(guest, g, /Monster/);
-        h = await until(host, view => !!find(view, /Deal 6 damage/));
-        assert.equal(await host.page.locator('.card-portrait').evaluate(async img => {
+        h = await until(host, view => !!find(view, /^Strike$/));
+        const strike = host.page.locator('.combat-hand').getByRole('button', { name: 'Strike' });
+        assert.equal(await strike.locator('.card-portrait').evaluate(async img => {
             await img.decode();
             return img.naturalWidth;
         }), 2);
-        assert.match(await host.page.locator('.card.attack').evaluate(card => getComputedStyle(card).backgroundImage), /\/art\/frame\/attack\/red/);
-        assert.ok(await host.page.locator('.card.attack').evaluate(card => {
+        assert.match(await strike.evaluate(card => getComputedStyle(card).backgroundImage), /\/art\/frame\/attack\/red/);
+        assert.ok(await strike.evaluate(card => {
             const frame = card.getBoundingClientRect();
             const ribbon = card.querySelector('.card-heading').getBoundingClientRect();
             const trim = card.querySelector('.card-artwork');
@@ -173,13 +202,42 @@ test('two phone contexts drive the real frontend through lobby, combat, and priv
             return images.filter(img => img.naturalWidth > 0).length;
         }), 3);
         assert.match(await host.page.locator('.hp-fill').evaluate(bar => getComputedStyle(bar).backgroundImage), /^linear-gradient/);
-        await click(host, h, /Strike/);
-        h = await until(host, view => /Choose an enemy for Strike/.test(view.content));
-        await click(host, h, /Test Beetle/, 'tap');
+        const touch = await host.context.newCDPSession(host.page);
+        const touchAt = (type, x, y) => touch.send('Input.dispatchTouchEvent', { type,
+            touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+        const dragFrom = async name => {
+            const bounds = await host.page.locator('.combat-hand').getByRole('button', { name }).boundingBox();
+            const x = bounds.x + bounds.width / 2, y = bounds.y + bounds.height / 2;
+            await touchAt('touchStart', x, y);
+            await touchAt('touchMove', x, y - 30);
+            return { x, y };
+        };
+        const dropOn = async locator => {
+            const { x, y, width, height } = await locator.boundingBox();
+            await touchAt('touchMove', x + width / 2, y + height / 2);
+            await host.page.locator('.drop-hover').waitFor({ timeout: 2500 });
+            await touchAt('touchEnd');
+        };
+        const origin = await dragFrom('Strike');
+        assert.match(await host.page.locator('.drag-preview').innerText(), /Deal 6 damage/);
+        await touchAt('touchMove', origin.x, origin.y);
+        await touchAt('touchEnd');
+        assert.equal(commands.some(msg => msg.action === 'play_card'), false);
+        await dragFrom('Strike');
+        await dropOn(host.page.locator('.target-row .enemy'));
         h = await until(host, view => /6\/12/.test(view.content));
         assert.equal(await host.page.locator('.hp-fill').evaluate(bar => bar.style.width), '50%');
         assert.equal(find(h, /Strike/), undefined);
         assert.ok(commands.some(msg => msg.action === 'play_card' && msg.card_instance_id === 41 && msg.target === 'BEETLE_0'));
+        await dragFrom('Defend');
+        await dropOn(host.page.locator('.combat-drop-zone'));
+        await until(host, view => !find(view, /^Defend$/));
+        assert.ok(commands.some(msg => msg.card_instance_id === 42 && !('target' in msg)));
+        await dragFrom('Aid');
+        assert.equal(await host.page.locator('.target-row [data-enemy-target]').count(), 0);
+        await dropOn(host.page.locator('.target-row [data-player-target="player_2"]'));
+        h = await until(host, view => !find(view, /^Aid$/));
+        assert.ok(commands.some(msg => msg.card_instance_id === 43 && msg.target === 'player_2'));
         await click(host, h, /^End Turn$/);
         await until(host, view => !!find(view, /^Undo End Turn$/));
         g = await until(guest, view => !!find(view, /^End Turn$/));
@@ -257,11 +315,23 @@ test('two phone contexts drive the real frontend through lobby, combat, and priv
             cards: [{ ...card, name: 'Private Removal Card' }] };
         const inventory = { can_proceed: true, purchase_busy: false,
             items: [{ index: 0, name: 'Shop Test Card', price: 25, can_afford: true, is_stocked: true }] };
+        const foulPotion = { id: 'FOUL_POTION', name: 'Foul Potion', slot: 0, target_type: 'TargetedNoCreature',
+            can_use: true, targets_shopkeeper: true };
         state(0, { state_type: 'card_select', card_select: removal });
-        state(1, { state_type: 'shop', shop: inventory });
+        const guestShop = potion => state(1, { state_type: 'shop', shop: inventory,
+            player: { max_potion_slots: 1, potions: [potion] } });
+        guestShop({ ...foulPotion, can_use: false, use_block_reason: 'Close the inventory on the TV.' });
         await until(host, view => !!find(view, /Private Removal Card/));
         g = await until(guest, view => find(view, /Shop Test Card/)?.enabled);
         assert.equal(find(g, /Private Removal Card/), undefined);
+        await click(guest, g, /^Foul Potion$/);
+        g = await until(guest, view => view.content.includes('Close the inventory on the TV.'));
+        assert.equal(find(g, /^Throw at Shopkeeper$/).enabled, false);
+        guestShop(foulPotion);
+        g = await until(guest, view => find(view, /^Throw at Shopkeeper$/)?.enabled);
+        await click(guest, g, /^Throw at Shopkeeper$/);
+        g = await until(guest, view => find(view, /Shop Test Card/)?.enabled);
+        assert.ok(commands.some(msg => msg.phoneSlot === 1 && msg.action === 'use_potion' && msg.slot === 0 && !('target' in msg)));
         await click(guest, g, /Shop Test Card/);
         state(1, { state_type: 'shop', shop: { ...inventory,
             items: [{ ...inventory.items[0], is_stocked: false }] } });

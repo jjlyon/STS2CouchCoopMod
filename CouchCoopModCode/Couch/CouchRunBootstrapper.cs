@@ -31,6 +31,8 @@ public partial class CouchRunBootstrapper : Node, IStartRunLobbyListener, ILoadR
     private bool _resumeOnMainMenu;
 
     public static CouchRunBootstrapper? Instance { get; private set; }
+    internal bool OwnsActiveRun => _netService != null && RunManager.Instance.IsInProgress
+        && ReferenceEquals(RunManager.Instance.NetService, _netService);
     public bool IsStarting { get; private set; }
 
     public override void _Ready()

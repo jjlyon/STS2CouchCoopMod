@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
     <title>Couch Co-op</title>
-    <link rel="stylesheet" href="styles.css?v=2">
+    <link rel="stylesheet" href="styles.css?v=3">
 </head>
 <body>
     <div id="app">
@@ -20,8 +20,14 @@
             <div id="action-notice" role="status" aria-live="polite"></div>
             <main id="content"></main>
             <footer id="action-bar"></footer>
+            <nav id="run-nav" aria-label="Run reference"></nav>
         </div>
     </div>
-    <script src="app.js?v=3"></script>
+    <dialog id="reference-dialog" aria-labelledby="reference-title">
+        <header><button class="mini-btn" onclick="closeReference()">‹ Back</button><h2 id="reference-title"></h2></header>
+        <div id="reference-tabs"></div>
+        <div id="reference-body"></div>
+    </dialog>
+    <script src="app.js?v=5"></script>
 </body>
 </html>

@@ -16,8 +16,14 @@ let autoReturnedGameOver = false;
 let renderTimer = null;
 let pendingRender = false;
 let deferRenderUntil = 0;
-const openPanels = new Set();
 const renderedMarkup = new WeakMap();
+let referenceView = null;
+let referenceCard = null;
+let deckSort = 'default';
+let referenceZoom = 1;
+let potionDetail = null;
+let combatGesture = null;
+let submittedCard = null;
 
 const COMBAT_TYPES = ['monster', 'elite', 'boss'];
 const TARGET_ENEMY_TYPES = ['anyenemy', 'any_enemy', 'single_enemy'];
@@ -44,6 +50,8 @@ function connect() {
             ws.send(JSON.stringify({ type: 'join', name, character_id: selectedCharacterId }));
     };
     ws.onclose = () => {
+        cancelCombatGesture();
+        submittedCard = null;
         resumePending = false;
         qrOverlay = null;
         renderQrOverlayButton();
@@ -104,12 +112,16 @@ function connect() {
             if (message.type === 'action_result') {
                 if (message.request_id !== `phone-${nextActionRequest}`) return;
                 const ok = message.transport_ok && message.result?.status === 'ok';
+                if (!ok && submittedCard?.requestId === message.request_id) {
+                    submittedCard = null;
+                    scheduleRender();
+                }
                 if (message.transport_ok && message.result?.status === 'error'
                     && cardRewardSubmission?.requestId === message.request_id) {
                     cardRewardSubmission = null;
                     scheduleRender();
                 }
-                setActionNotice(ok ? '' : message.result?.error || message.result?.message || 'Action did not complete. Check the current state before trying again.');
+                setActionNotice(ok ? (message.result?.target_player_name ? message.result.message : '') : message.result?.error || message.result?.message || 'Action did not complete. Check the current state before trying again.');
                 return;
             }
 
@@ -179,6 +191,7 @@ function flushScheduledRender() {
 }
 
 function shouldDeferRender(now) {
+    if (combatGesture) return true;
     if (now < deferRenderUntil) return true;
     const active = document.activeElement;
     return active?.matches?.('input, textarea, select');
@@ -203,6 +216,7 @@ function setActionNotice(text) {
 }
 
 function clearTransientSelection() {
+    cancelCombatGesture();
     selectedCard = null;
     selectedCardInstance = null;
     selectedPotion = null;
@@ -234,6 +248,24 @@ function cleanText(value) {
         .trim();
 }
 
+function renderDescription(value) {
+    const text = String(value ?? '').replace(/\[img(?:=[^\]]*)?\][^\[]*\/([^/\[]+\.png)\[\/img\]/gi, '[$1]');
+    return text.split(/(\[[a-z_]+_energy_icon\.png\]|\[star_icon\.png\])/gi).map((token, i) => {
+        if (i % 2 === 0) return attr(token.replace(/\[[^\]]+\]/g, ''));
+        if (token.toLowerCase() === '[star_icon.png]') return resourceArt('ui', 'star', 'Star');
+        const color = token.slice(1, -'_energy_icon.png]'.length).toLowerCase();
+        return resourceArt('energy-inline', energyColor(color), 'Energy');
+    }).join('');
+}
+
+function energyColor(color) {
+    return ['ironclad', 'silent', 'regent', 'necrobinder', 'defect', 'fool', 'watcher'].includes(color) ? color : 'colorless';
+}
+
+function resourceArt(group, key, label) {
+    return `<img class="resource-icon" src="/art/${group}/${key}" alt="${label}" title="${label}" draggable="false">`;
+}
+
 function titleCase(value) {
     return String(value || 'unknown')
         .replaceAll('_', ' ')
@@ -253,11 +285,14 @@ function isCombatState() {
 function render() {
     renderedChoiceId = null;
     if (!session || !state || shouldShowCouchLobby()) {
+        setMarkup('run-nav', '');
+        closeReference();
         renderCouchLobby();
         return;
     }
     if (!state) return;
     document.getElementById('game').dataset.scene = state.state_type;
+    document.getElementById('game').classList.toggle('combat-scene', isCombatState());
     const prompt = state[state.state_type];
     if (prompt?.remote_choice) renderedChoiceId = prompt.choice_id;
     renderStatusBar();
@@ -302,6 +337,8 @@ function render() {
         renderOverlay();
     else
         renderGeneric();
+    renderRunNav();
+    if (referenceView) renderReference();
 }
 
 function shouldShowCouchLobby() {
@@ -323,6 +360,7 @@ function renderCouchLobby() {
     const game = document.getElementById('game');
     if (game.style.display === 'none') return;
     game.dataset.scene = 'lobby';
+    game.classList.remove('combat-scene');
     renderStatusBar();
     const slots = getVisibleLobbySlots();
     const currentSlot = session?.player_slot;
@@ -463,7 +501,7 @@ function phoneRoleLabel(player) {
 
 function savePlayerName() {
     const input = document.getElementById('player-name');
-    const name = (input?.value || defaultPlayerName()).trim().slice(0, 24) || defaultPlayerName();
+    const name = (input?.value ?? session?.name ?? localStorage.getItem('couch_player_name') ?? '').trim().slice(0, 24) || defaultPlayerName();
     localStorage.setItem('couch_player_name', name);
     send({ type: 'join', name, character_id: selectedCharacterId });
 }
@@ -560,10 +598,11 @@ function renderStatusBar() {
         return;
     }
 
-    const energy = p.energy !== undefined ? `<span class="energy">${art('ui', 'energy')}${escapeHtml(p.energy)}/${escapeHtml(p.max_energy)}</span>` : '';
+    const energy = p.energy !== undefined ? `<span class="energy">${resourceArt('energy-inline', energyColor(p.energy_color), 'Energy')}${escapeHtml(p.energy)}/${escapeHtml(p.max_energy)}</span>` : '';
     const stars = p.stars !== undefined ? `<span class="stars">${art('ui', 'star')}${escapeHtml(p.stars)} stars</span>` : '';
     const block = p.block ? `<span class="block">${escapeHtml(p.block)} BLK</span>` : '';
     bar.innerHTML = `
+        ${p.name ? `<span class="status-player-name">${escapeHtml(p.name)}</span>` : ''}
         <span class="hp">${art('ui', 'heart')}${escapeHtml(p.hp)}/${escapeHtml(p.max_hp)} HP</span>
         ${energy}
         ${stars}
@@ -576,11 +615,8 @@ function renderStatusBar() {
 }
 
 function setMainContent(markup, includePanels = true) {
-    rememberOpenPanels();
     const panels = includePanels ? renderPlayerPanels() : '';
-    const changed = setMarkup('content', `${panels}${markup}`);
-    if (changed) restoreOpenPanels();
-    return changed;
+    return setMarkup('content', `${panels}${markup}`);
 }
 
 function setActionBar(markup = '') {
@@ -598,111 +634,132 @@ function setMarkup(id, markup) {
 function renderPlayerPanels() {
     if (!state.player) return '';
     const potions = state.player.potions || [];
-    const relics = state.player.relics || [];
-    const piles = [
-        { key: 'draw_pile', label: 'Draw', count: state.player.draw_pile_count },
-        { key: 'discard_pile', label: 'Discard', count: state.player.discard_pile_count },
-        { key: 'exhaust_pile', label: 'Exhaust', count: state.player.exhaust_pile_count }
-    ].filter(p => p.count !== undefined);
-
-    return `
-        <section class="player-panels">
-            ${renderPotionsPanel(potions)}
-            ${renderPilesPanel(piles)}
-            ${renderRelicsPanel(relics)}
-        </section>
-    `;
+    const targeting = potions.find(p => p.slot === selectedPotion);
+    return `<section class="potion-belt" aria-label="Potion slots">${renderPotionSlots(potions)}</section>
+        ${!isCombatState() && targeting ? `${renderPlayerTargets(targeting)}<button class="mini-btn" onclick="cancelTargeting()">Cancel targeting</button>` : ''}`;
 }
 
-function renderPotionsPanel(potions) {
-    const maxSlots = state.player?.max_potion_slots || potions.length;
-    const slots = [];
-    for (let i = 0; i < maxSlots; i++) {
+function renderPotionSlots(potions) {
+    return Array.from({ length: state.player?.max_potion_slots ?? potions.length }, (_, i) => {
         const potion = potions.find(p => p.slot === i);
-        slots.push(potion ? `
-            <details class="mini-panel potion-slot" data-panel-id="potion-${Number(potion.slot)}">
-                <summary>${art('potion', potion.id)}${escapeHtml(potion.name)} <span>${escapeHtml(potion.slot)}</span></summary>
-                <div class="mini-desc">${escapeHtml(potion.description || '')}</div>
-                <div class="mini-actions">
-                    <button class="mini-btn" ${potion.can_use === false || renderedChoiceId != null ? 'disabled' : ''} onclick="usePotion(${Number(potion.slot)})">Use</button>
-                    <button class="mini-btn danger" onclick="discardPotion(${Number(potion.slot)})">Discard</button>
-                </div>
-                ${!isCombatState() && selectedPotion === potion.slot ? `${renderPlayerTargets(potion)}<button class="mini-btn" onclick="cancelTargeting()">Cancel</button>` : ''}
-            </details>
-        ` : `
-            <div class="mini-panel empty-slot">Empty</div>
-        `);
+        return potion ? `<button class="mini-btn potion-quick" aria-label="${attr(potion.name)}" title="${attr(potion.name)}" onclick="openReference('potions', ${i})">${art('potion', potion.id)}<span>${escapeHtml(potion.name)}</span></button>`
+            : '<span class="potion-quick empty-slot" title="Empty potion slot">Empty</span>';
+    }).join('');
+}
+
+const PILE_LABELS = { deck: 'Deck', draw_pile: 'Draw', discard_pile: 'Discard', exhaust_pile: 'Exhaust' };
+
+function renderRunNav() {
+    const p = state?.player;
+    if (!p || ['menu', 'game_over'].includes(state.state_type)) {
+        setMarkup('run-nav', '');
+        closeReference();
+        return;
     }
-    if (slots.length === 0) return '';
-    return `<div class="panel-row">${slots.join('')}</div>`;
+    setMarkup('run-nav', `
+        <button class="mini-btn" onclick="openReference('deck')">${art('ui', 'deck')} Deck ${p.deck_count ?? ''}</button>
+        <button class="mini-btn" onclick="openReference('relics')">Relics ${p.relics?.length ?? 0}</button>
+        <button class="mini-btn" onclick="openReference('potions')">Potions ${p.potions?.length ?? 0}/${p.max_potion_slots ?? 0}</button>
+        <button class="mini-btn" onclick="openReference('map')" ${state.reference_map?.nodes?.length ? '' : 'disabled'}>Map</button>`);
 }
 
-function renderPilesPanel(piles) {
-    if (piles.length === 0) return '';
-    return `
-        <div class="panel-row">
-            ${piles.map(p => `
-                <details class="mini-panel pile-panel" data-panel-id="pile-${attr(p.key)}">
-                    <summary>${art('ui', 'deck')}${escapeHtml(p.label)} <span>${escapeHtml(p.count)}</span></summary>
-                    ${renderPileCards(state.player?.[p.key] || [])}
-                </details>
-            `).join('')}
-        </div>
-    `;
+function openReference(view, slot = null) {
+    const dialog = document.getElementById('reference-dialog');
+    const changed = referenceView !== view;
+    referenceView = view;
+    referenceCard = null;
+    potionDetail = slot;
+    dialog.classList.toggle('potion-sheet', view === 'potions');
+    if (!dialog.open) dialog.showModal();
+    renderReference();
+    if (changed) document.getElementById('reference-body').scrollTop = 0;
+    if (view === 'map' && changed) recenterReferenceMap();
 }
 
-function renderPileCards(cards) {
-    if (!cards.length) return '<div class="mini-desc">No cards.</div>';
-    return `
-        <div class="pile-cards">
-            ${cards.map(c => `
-                <div class="pile-card">
-                    ${art('card', c.id, 'compact-art')}<strong>${escapeHtml(c.name)}</strong>
-                    <span>${escapeHtml(c.cost ?? '?')}</span>
-                    <p>${escapeHtml(c.description || '')}</p>
-                </div>
-            `).join('')}
-        </div>
-    `;
+function closeReference() {
+    referenceView = null;
+    referenceCard = null;
+    potionDetail = null;
+    const dialog = document.getElementById('reference-dialog');
+    if (dialog.open) {
+        dialog.close();
+        setMarkup('reference-tabs', '');
+        setMarkup('reference-body', '');
+    }
 }
 
-function renderRelicsPanel(relics) {
-    if (!relics.length) return '';
-    return `
-        <details class="wide-panel" data-panel-id="relics">
-            <summary>Relics <span>${relics.length}</span></summary>
-            <div class="relic-list">
-                ${relics.map(r => `
-                    <div class="relic">
-                        <strong>${art('relic', r.id)}${escapeHtml(r.name)}</strong>
-                        ${r.counter !== null && r.counter !== undefined ? `<span>${escapeHtml(r.counter)}</span>` : ''}
-                        <p>${escapeHtml(r.description || '')}</p>
-                    </div>
-                `).join('')}
-            </div>
-        </details>
-    `;
+document.getElementById('reference-dialog').addEventListener('cancel', event => {
+    event.preventDefault();
+    if (referenceCard !== null) inspectReferenceCard(null);
+    else closeReference();
+});
+
+function inspectReferenceCard(index) {
+    const body = document.getElementById('reference-body');
+    if (index !== null) body.dataset.listScroll = body.scrollTop;
+    referenceCard = index;
+    renderReference();
+    body.scrollTop = index === null ? Number(body.dataset.listScroll || 0) : 0;
+    if (index !== null) document.getElementById('close-card-inspect')?.focus({ preventScroll: true });
 }
 
-function rememberOpenPanels() {
-    document.querySelectorAll('details[data-panel-id]').forEach(details => {
-        if (details.open)
-            openPanels.add(details.dataset.panelId);
-        else
-            openPanels.delete(details.dataset.panelId);
-    });
+function recenterReferenceMap() {
+    const body = document.getElementById('reference-body');
+    const point = body.querySelector('.map-cell.current');
+    body.scrollTop = point ? point.offsetTop - body.clientHeight * .65 : body.scrollHeight;
+    body.scrollLeft = (body.scrollWidth - body.clientWidth) / 2;
 }
 
-function restoreOpenPanels() {
-    document.querySelectorAll('details[data-panel-id]').forEach(details => {
-        details.open = openPanels.has(details.dataset.panelId);
-        details.addEventListener('toggle', () => {
-            if (details.open)
-                openPanels.add(details.dataset.panelId);
-            else
-                openPanels.delete(details.dataset.panelId);
-        });
-    });
+function zoomReferenceMap(delta) {
+    referenceZoom = Math.min(2, Math.max(1, referenceZoom + delta));
+    renderReference();
+    recenterReferenceMap();
+}
+
+function renderReference() {
+    const p = state?.player;
+    if (!p) return closeReference();
+    if (Object.hasOwn(PILE_LABELS, referenceView) && referenceView !== 'deck' && !Array.isArray(p[referenceView])) {
+        referenceView = 'deck';
+        referenceCard = null;
+    }
+    let tabs = '';
+    let body = '';
+    let title = PILE_LABELS[referenceView] || titleCase(referenceView);
+    if (Object.hasOwn(PILE_LABELS, referenceView)) {
+        tabs = Object.entries(PILE_LABELS).filter(([key]) => key === 'deck' || Array.isArray(p[key]))
+            .map(([key, label]) => `<button class="mini-btn" aria-pressed="${referenceView === key}" onclick="openReference('${key}')">${label} ${p[key + '_count'] ?? 0}</button>`).join('');
+        const cards = [...(p[referenceView] || [])];
+        if (deckSort !== 'default') cards.sort((a, b) => deckSort === 'cost' ? (Number(a.cost) || 0) - (Number(b.cost) || 0) : String(a[deckSort] ?? '').localeCompare(String(b[deckSort] ?? '')));
+        if (referenceCard !== null && cards[referenceCard]) {
+            body = `<button class="mini-btn" id="close-card-inspect" onclick="inspectReferenceCard(null)">‹ All cards</button><div class="reference-card-inspect">${renderCard(cards[referenceCard], -1, { forcePlayable: true })}</div>`;
+        } else {
+            body = `<label class="reference-sort">Sort <select onchange="deckSort=this.value; this.blur(); renderReference()">${['default', 'name', 'cost', 'type', 'rarity'].map(key => `<option ${deckSort === key ? 'selected' : ''} value="${key}">${titleCase(key)}</option>`).join('')}</select></label>
+                ${cards.length ? `<div class="reference-cards">${cards.map((card, i) => `<button class="inspect-card" onclick="inspectReferenceCard(${i})" aria-label="Inspect ${attr(card.name)}">${renderCard(card, -1, { forcePlayable: true })}</button>`).join('')}</div>` : '<p class="subtle-line">No cards.</p>'}`;
+        }
+    } else if (referenceView === 'relics') {
+        const relics = p.relics || [];
+        body = relics.length ? `<div class="reference-relics">${relics.map(r => `<article><strong>${art('relic', r.id)}${escapeHtml(r.name)}${r.counter != null ? ` · ${escapeHtml(r.counter)}` : ''}</strong><p>${renderDescription(r.description)}</p></article>`).join('')}</div>` : '<p>No relics.</p>';
+    } else if (referenceView === 'potions') {
+        const potions = p.potions || [];
+        const potion = potions.find(q => q.slot === potionDetail) || (potionDetail === null ? potions[0] : null);
+        tabs = renderPotionSlots(potions);
+        if (potion) {
+            title = potion.name;
+            body = `<p class="potion-description">${art('potion', potion.id)}${renderDescription(potion.description)}</p>
+                ${potion.use_block_reason ? `<p class="subtle-line">${escapeHtml(potion.use_block_reason)}</p>` : ''}
+                <div class="mini-actions"><button class="btn" ${potion.can_use === false || renderedChoiceId != null ? 'disabled' : ''} onclick="usePotion(${Number(potion.slot)})">${potion.targets_shopkeeper ? 'Throw at Shopkeeper' : 'Use'}</button>
+                <button class="mini-btn danger" ${renderedChoiceId != null ? 'disabled' : ''} onclick="discardPotion(${Number(potion.slot)})">Discard</button></div>`;
+        } else body = '<p>Empty potion slot.</p>';
+    } else if (referenceView === 'map') {
+        const map = state.reference_map || {};
+        tabs = `<button class="mini-btn" onclick="recenterReferenceMap()">Recenter</button><button class="mini-btn" aria-label="Zoom out" onclick="zoomReferenceMap(-.25)">−</button><button class="mini-btn" aria-label="Zoom in" onclick="zoomReferenceMap(.25)">+</button>`;
+        const bosses = (map.bosses || []).map(b => b.name).filter(Boolean).join(' / ');
+        body = `${bosses ? `<p class="subtle-line reference-boss">Boss: ${escapeHtml(bosses)}</p>` : ''}<div class="reference-map-board" style="--map-zoom:${referenceZoom}">${renderMapBoard(map.nodes || [], map.next_options || [], new Map(), map, true)}</div>`;
+    }
+    setMarkup('reference-title', escapeHtml(title));
+    setMarkup('reference-tabs', tabs);
+    setMarkup('reference-body', body);
 }
 
 // --- Combat ---
@@ -710,53 +767,55 @@ function restoreOpenPanels() {
 function renderCombat() {
     const enemies = state.battle?.enemies || state.enemies || [];
     const hand = state.player?.hand || [];
-    if (selectedCard !== null && hand[selectedCard]?.card_instance_id !== selectedCardInstance) {
+    if (selectedCard !== null && (hand[selectedCard]?.card_instance_id !== selectedCardInstance || !hand[selectedCard]?.can_play)) {
         selectedCard = null;
         selectedCardInstance = null;
     }
     const targeting = selectedPotion !== null ? state.player?.potions?.find(p => p.slot === selectedPotion) : hand[selectedCard];
+    const playerMode = requiresPlayerTarget(targeting);
+    const playZone = selectedCard !== null && targeting && !playerMode && !requiresEnemyTarget(targeting);
     const playerPowers = renderPowers(state.player?.status);
 
     const changed = setMainContent(`
         ${playerPowers ? `<div class="player-powers" aria-label="Your status effects">${playerPowers}</div>` : ''}
-        ${targeting ? `<div class="target-banner">Choose ${requiresPlayerTarget(targeting) ? 'a player' : 'an enemy'} for ${escapeHtml(targeting.name)}</div>` : ''}
-        ${renderPlayerTargets(targeting)}
-        <div class="enemies">
-            ${enemies.map(e => renderEnemy(e)).join('')}
+        <div class="battlefield">
+            <div class="target-row" aria-label="${playerMode ? 'Player targets' : 'Enemies'}">
+                ${playerMode ? renderPlayerTargets(targeting, true) : enemies.map(e => renderEnemy(e, targeting)).join('')}
+            </div>
+            <div class="combat-play-area">
+                ${playZone ? `<button class="btn combat-drop-zone" onclick="playSelectedUntargetedCard()">Play ${escapeHtml(targeting.name)}</button>` : targeting ? `<div class="target-banner">Choose ${playerMode ? 'a player' : 'an enemy'} for ${escapeHtml(targeting.name)}</div>` : ''}
+                ${selectedCard !== null && !combatGesture ? `<div class="tap-preview">${renderCard(targeting, -1, {forcePlayable: true})}</div>` : ''}
+            </div>
         </div>
-        <div class="hand">
-            ${hand.map((c, i) => renderCard(c, i)).join('')}
+        <div class="combat-hand" aria-label="Hand" style="--hand-count:${Math.max(1, hand.length)}">
+            ${hand.map((c, i) => renderCard(c, i, { combatHand: true })).join('') || '<span class="subtle-line">Empty hand</span>'}
         </div>
     `);
 
     const isReady = state.player?.is_ready_to_end_turn === true;
     const canEnd = state.player?.can_end_turn !== false;
     setActionBar(`
+        <div class="combat-pile-shortcuts">${Object.entries(PILE_LABELS).filter(([key]) => key !== 'deck' && Array.isArray(state.player?.[key])).map(([key, label]) => `<button class="mini-btn" onclick="openReference('${key}')">${label} ${state.player[key + '_count']}</button>`).join('')}</div>
         ${selectedCard !== null || selectedPotion !== null ? `<button class="btn cancel" onclick="cancelTargeting()">Cancel</button>` : ''}
         <button class="btn end-turn" ${canEnd || isReady ? '' : 'disabled'} onclick="${isReady ? 'undoEndTurn()' : 'endTurn()'}">${isReady ? 'Undo End Turn' : 'End Turn'}</button>
     `);
 
     if (!changed) return;
     const content = document.getElementById('content');
-    content.querySelectorAll('.card[data-index]').forEach(el => {
-        const index = Number(el.dataset.index);
-        el.addEventListener('click', () => selectCard(index, hand[index]));
-    });
-    content.querySelectorAll('.enemy').forEach(el => {
-        el.addEventListener('click', () => targetEnemy(el.dataset.entityId || el.dataset.combatId));
-    });
+    if (!combatGesture) content.scrollTop = 0;
 }
 
-function renderEnemy(e) {
+function renderEnemy(e, targeting) {
     const hpPct = e.max_hp ? Math.max(0, Math.min(100, Math.round((e.hp / e.max_hp) * 100))) : 0;
     const intents = (e.intents || []).map(renderIntent).join('');
     const powers = renderPowers(e.powers || e.status);
     const monsterId = e.monster_id || String(e.entity_id ?? '').replace(/_\d+$/, '');
-    const targeting = selectedPotion !== null ? state.player?.potions?.find(p => p.slot === selectedPotion) : state.player?.hand?.[selectedCard];
-    const targetable = requiresEnemyTarget(targeting) ? 'targetable' : '';
+    const targetId = e.entity_id || e.combat_id;
+    const targetable = requiresEnemyTarget(targeting) && e.hp > 0 && e.is_hittable !== false
+        && (!targeting.target_previews || Object.hasOwn(targeting.target_previews, `combat_${e.combat_id}`));
 
     return `
-        <div class="enemy ${targetable}" data-combat-id="${attr(e.combat_id)}" data-entity-id="${attr(e.entity_id || e.combat_id)}">
+        <button type="button" class="enemy ${targetable ? 'targetable' : ''}" data-enemy-target="${attr(targetId)}" ${targetable ? 'onclick="targetCreature(this.dataset.enemyTarget, false)"' : 'aria-disabled="true"'}>
             <div class="enemy-name">${escapeHtml(e.name)}</div>
             ${intents ? `<div class="enemy-intents">${intents}</div>` : ''}
             ${art('enemy', monsterId, 'enemy-portrait')}
@@ -766,7 +825,7 @@ function renderEnemy(e) {
                 ${e.block ? `<span class="block">${art('ui', 'block')}${escapeHtml(e.block)} BLK</span>` : ''}
             </div>
             ${powers ? `<div class="enemy-powers">${powers}</div>` : ''}
-        </div>
+        </button>
     `;
 }
 
@@ -792,12 +851,11 @@ function renderCard(c, index, options = {}) {
     const playable = options.forcePlayable || c.can_play ? 'playable' : 'unplayable';
     const typeClass = String(c.type || '').toLowerCase();
 
-    return `
-        <div class="card ${selected} ${playable} ${attr(typeClass)}" ${cardFrameStyle(c)} data-index="${index}" data-instance-id="${attr(c.card_instance_id)}">
-            ${renderCardFace(c, true)}
-            <div class="card-desc">${escapeHtml(c.description || '')}</div>
-        </div>
-    `;
+    const tag = options.combatHand ? 'button' : 'div';
+    return `<${tag} class="card ${selected} ${playable} ${attr(typeClass)}" ${cardFrameStyle(c)} data-index="${index}" data-instance-id="${attr(c.card_instance_id)}" ${options.combatHand ? `type="button" aria-label="${attr(c.name)}" onclick="if (event.detail === 0) selectCard(${index}, state.player?.hand?.[${index}])"` : ''}>
+        ${renderCardFace(c)}
+        <div class="card-desc">${renderDescription(c.description)}</div>
+    </${tag}>`;
 }
 
 function cardFrameStyle(card) {
@@ -817,19 +875,20 @@ function cardFrameStyle(card) {
     return `data-rarity="${rarity}" style="--frame:url('/art/frame/${frame}${artRevision}');--frame-color:${colors[palette]};--card-banner:url('/art/card-banner/${rarity}${artRevision}');--portrait-border:${border}"`;
 }
 
-function renderCardFace(c, showStars = false) {
+function renderCardFace(c) {
     const upgraded = c.is_upgraded ? ' upgraded' : '';
     return `<div class="card-face">
         <div class="card-heading">
-            <div class="card-cost">${escapeHtml(c.cost ?? '?')}${showStars && c.star_cost ? ` / ${escapeHtml(c.star_cost)}*` : ''}</div>
             <div class="card-name${upgraded}">${escapeHtml(c.name)}</div>
         </div>
+        ${c.show_energy_cost !== false ? `<div class="card-cost energy-cost">${resourceArt('energy', energyColor(c.energy_color), 'Energy')}${escapeHtml(c.cost ?? '?')}</div>` : ''}
+        ${c.star_cost != null ? `<div class="card-cost star-cost">${resourceArt('ui', 'star-cost', 'Stars')}${escapeHtml(c.star_cost)}</div>` : ''}
         <div class="card-artwork">${art('card', c.id || 'placeholder', 'card-portrait')}</div>
     </div>`;
 }
 
 function selectCard(index, card) {
-    if (!card || !card.can_play) return;
+    if (!card || !card.can_play || !isCombatState()) return;
 
     selectedPotion = null;
     if (selectedCard === index && selectedCardInstance === card.card_instance_id) {
@@ -839,10 +898,6 @@ function selectCard(index, card) {
 
     selectedCard = index;
     selectedCardInstance = card.card_instance_id;
-    if (!requiresEnemyTarget(card) && !requiresPlayerTarget(card)) {
-        playCard(index, null);
-        return;
-    }
     renderCombat();
 }
 
@@ -856,14 +911,149 @@ function requiresPlayerTarget(item) {
     return type === 'anyally' || type === 'anyplayer';
 }
 
-function renderPlayerTargets(item) {
+function renderPlayerTargets(item, combat = false) {
     if (!requiresPlayerTarget(item)) return '';
+    const players = (state.player_targets || []).filter(p => canTargetPlayer(item, p));
+    const buttons = players.map(p => `
+        <button class="${combat ? 'enemy targetable player-target' : 'btn choice'}" data-player-target="${attr(p.entity_id)}" onclick="targetCreature(this.dataset.playerTarget, true)">
+            <div class="enemy-name">${escapeHtml(p.name || p.character)}${p.is_self ? ' (you)' : ''}</div>
+            ${art('character', p.character_id, 'player-target-art')}
+            <div class="enemy-stats">${escapeHtml(p.character)} · ${escapeHtml(`${p.hp}/${p.max_hp} HP`)}${p.block ? ` · ${escapeHtml(p.block)} BLK` : ''}</div>
+        </button>`).join('') || '<span class="subtle-line">No eligible players.</span>';
+    return combat ? buttons : `<div class="choices">${buttons}</div>`;
+}
+
+function canTargetPlayer(item, player) {
     const otherOnly = String(item.target_type).replaceAll('_', '').toLowerCase() === 'anyally';
-    const players = (state.player_targets || []).filter(p => !otherOnly || !p.is_self);
-    return `<div class="choices">${players.map(p => `
-        <button class="btn choice" data-player-target="${attr(p.entity_id)}" onclick="targetCreature(this.dataset.playerTarget, true)">
-            ${escapeHtml(p.name)}${p.is_self ? ' (you)' : ''} · ${escapeHtml(`${p.hp}/${p.max_hp} HP`)}
-        </button>`).join('')}</div>`;
+    return player.hp > 0 && (!otherOnly || !player.is_self)
+        && (!item.target_previews || Object.hasOwn(item.target_previews, player.entity_id));
+}
+
+function validCombatDrop(item, drop) {
+    if (!drop) return false;
+    if (drop.zone) return !requiresEnemyTarget(item) && !requiresPlayerTarget(item);
+    if (drop.isPlayer) return requiresPlayerTarget(item)
+        && (state.player_targets || []).some(p => String(p.entity_id) === drop.targetId && canTargetPlayer(item, p));
+    return requiresEnemyTarget(item) && (state.battle?.enemies || state.enemies || []).some(e =>
+        String(e.entity_id || e.combat_id) === drop.targetId && e.hp > 0 && e.is_hittable !== false
+        && (!item.target_previews || Object.hasOwn(item.target_previews, `combat_${e.combat_id}`)));
+}
+
+const combatContent = document.getElementById('content');
+combatContent.addEventListener('pointerdown', event => {
+    const element = event.target.closest('.combat-hand .card');
+    if (!element || !event.isPrimary || event.button !== 0 || combatGesture || !isCombatState()) return;
+    const index = Number(element.dataset.index);
+    const card = state.player?.hand?.[index];
+    if (!card || String(card.card_instance_id) !== element.dataset.instanceId) return;
+    event.preventDefault();
+    const preview = document.createElement('div');
+    preview.className = 'drag-preview';
+    preview.setAttribute('aria-hidden', 'true');
+    document.body.append(preview);
+    combatGesture = { pointer: event.pointerId, x: event.clientX, y: event.clientY, index, instance: card.card_instance_id, preview, dragging: false };
+    combatContent.setPointerCapture(event.pointerId);
+    updateCombatGesture(event);
+});
+combatContent.addEventListener('pointermove', updateCombatGesture);
+combatContent.addEventListener('pointerup', event => {
+    const g = combatGesture;
+    if (!g || g.pointer !== event.pointerId) return;
+    const card = state.player?.hand?.[g.index];
+    const drop = g.dragging && card?.card_instance_id === g.instance && card.can_play ? combatDropAt(event) : null;
+    const valid = drop && validCombatDrop(card, drop);
+    cancelCombatGesture(g.dragging && !valid);
+    if (valid) {
+        selectedCard = g.index;
+        selectedCardInstance = g.instance;
+        playCard(g.index, drop.targetId);
+    } else if (!g.dragging && card?.card_instance_id === g.instance && card.can_play) {
+        selectCard(g.index, card);
+    } else if (isCombatState()) {
+        clearTransientSelection();
+        renderCombat();
+    }
+    scheduleRender();
+});
+for (const type of ['pointercancel', 'lostpointercapture']) {
+    combatContent.addEventListener(type, event => {
+        if (combatGesture?.pointer === event.pointerId) cancelHandInteraction();
+    });
+}
+window.addEventListener('blur', cancelHandInteraction);
+
+function cancelHandInteraction() {
+    if (!combatGesture) return;
+    clearTransientSelection();
+    scheduleRender();
+}
+
+function cancelCombatGesture(returnToHand = false) {
+    const g = combatGesture;
+    if (!g) return;
+    combatGesture = null;
+    combatContent.querySelector('.drop-hover')?.classList.remove('drop-hover');
+    combatContent.querySelector('.drag-origin')?.classList.remove('drag-origin');
+    if (combatContent.hasPointerCapture(g.pointer)) combatContent.releasePointerCapture(g.pointer);
+    const origin = combatContent.querySelector(`.combat-hand .card[data-index="${g.index}"]`)?.getBoundingClientRect();
+    if (returnToHand && origin && !window.matchMedia('(prefers-reduced-motion: reduce)').matches && g.preview.animate) {
+        const from = g.preview.getBoundingClientRect();
+        const animation = g.preview.animate([{opacity: 1}, {opacity: 0, transform: `translate(${origin.left - from.left}px, ${origin.top - from.top}px) scale(.48)`}], {duration: 170, easing: 'ease-out'});
+        animation.onfinish = () => g.preview.remove();
+        animation.oncancel = () => g.preview.remove();
+    } else g.preview.remove();
+}
+
+function combatDropAt(event) {
+    const tile = document.elementFromPoint(event.clientX, event.clientY)?.closest('.target-row [data-enemy-target], .target-row [data-player-target], .combat-drop-zone');
+    if (!tile) return null;
+    const { playerTarget, enemyTarget } = tile.dataset;
+    return { tile, targetId: playerTarget ?? enemyTarget, isPlayer: playerTarget !== undefined, zone: tile.classList.contains('combat-drop-zone') };
+}
+
+function updateCombatGesture(event) {
+    const g = combatGesture;
+    if (!g || g.pointer !== event.pointerId) return;
+    const hand = state.player?.hand || [];
+    if (!g.dragging && g.y - event.clientY < 18) {
+        const tile = document.elementFromPoint(event.clientX, event.clientY)?.closest('.combat-hand .card');
+        if (tile && hand[tile.dataset.index] && tile.dataset.instanceId === String(hand[tile.dataset.index].card_instance_id)) {
+            g.index = Number(tile.dataset.index);
+            g.instance = hand[g.index].card_instance_id;
+        }
+    }
+    const card = hand[g.index];
+    if (card?.card_instance_id !== g.instance) return cancelHandInteraction();
+    if (!g.dragging && card.can_play && g.y - event.clientY >= 18) {
+        g.dragging = true;
+        selectedPotion = null;
+        selectedCard = g.index;
+        selectedCardInstance = g.instance;
+        renderCombat();
+    }
+    combatContent.querySelector('.drag-origin')?.classList.remove('drag-origin');
+    const originTile = combatContent.querySelector(`.combat-hand .card[data-index="${g.index}"]`);
+    originTile?.classList.add('drag-origin');
+    combatContent.querySelector('.drop-hover')?.classList.remove('drop-hover');
+    const drop = g.dragging ? combatDropAt(event) : null;
+    const over = validCombatDrop(card, drop) ? drop : null;
+    over?.tile.classList.add('drop-hover');
+    const player = over?.isPlayer ? state.player_targets?.find(p => p.entity_id === over.targetId) : null;
+    const enemy = over && !over.isPlayer && !over.zone ? (state.battle?.enemies || state.enemies || []).find(e => String(e.entity_id || e.combat_id) === over.targetId) : null;
+    const description = card.target_previews?.[player?.entity_id ?? `combat_${enemy?.combat_id}`] ?? card.description;
+    const label = player?.name || player?.character || enemy?.name;
+    const markup = `${label ? `<strong class="drag-target-label">${escapeHtml(label)}</strong>` : ''}${renderCard({ ...card, description }, -1, {forcePlayable: true})}`;
+    if (g.markup !== markup) {
+        g.markup = markup;
+        g.preview.innerHTML = markup;
+    }
+    const width = g.preview.offsetWidth;
+    const height = g.preview.offsetHeight;
+    const clampX = x => Math.max(6, Math.min(window.innerWidth - width - 6, x));
+    const x = g.dragging ? clampX(event.clientX < window.innerWidth / 2 ? event.clientX + 22 : event.clientX - width - 22) : clampX(event.clientX - width / 2);
+    const y = g.dragging ? event.clientY + 20 : (originTile?.getBoundingClientRect().top ?? g.y) - height - 8;
+    g.preview.style.left = `${x}px`;
+    g.preview.style.top = `${Math.max(6, Math.min(window.innerHeight - height - 8, y))}px`;
 }
 
 function deselectCard() {
@@ -877,13 +1067,10 @@ function cancelTargeting() {
     render();
 }
 
-function targetEnemy(targetId) {
-    targetCreature(targetId, false);
-}
-
 function targetCreature(targetId, isPlayer) {
     const item = selectedPotion !== null ? state.player?.potions?.find(p => p.slot === selectedPotion) : state.player?.hand?.[selectedCard];
     if (!(isPlayer ? requiresPlayerTarget(item) : requiresEnemyTarget(item))) return;
+    if (!validCombatDrop(item, { targetId, isPlayer })) return;
     if (selectedPotion !== null) {
         send({ action: 'use_potion', slot: selectedPotion, target: String(targetId) });
         selectedPotion = null;
@@ -895,12 +1082,22 @@ function targetCreature(targetId, isPlayer) {
 }
 
 function playCard(cardIndex, targetId) {
+    const card = state.player?.hand?.[cardIndex];
+    if (!isCombatState() || !card?.can_play || card.card_instance_id !== selectedCardInstance || ws?.readyState !== WebSocket.OPEN) return;
+    if (submittedCard?.instance === selectedCardInstance && Date.now() < submittedCard.until) return;
     const action = { action: 'play_card', card_index: cardIndex, card_instance_id: selectedCardInstance };
     if (targetId !== null && targetId !== undefined)
         action.target = String(targetId);
     send(action);
+    submittedCard = { instance: selectedCardInstance, requestId: `phone-${nextActionRequest}`, until: Date.now() + 2500 };
     selectedCard = null;
     selectedCardInstance = null;
+    renderCombat();
+}
+
+function playSelectedUntargetedCard() {
+    const card = state.player?.hand?.[selectedCard];
+    if (card && validCombatDrop(card, { zone: true })) playCard(selectedCard, null);
 }
 
 function endTurn() {
@@ -913,7 +1110,8 @@ function undoEndTurn() {
 
 function usePotion(slot) {
     const potion = (state.player?.potions || []).find(p => p.slot === slot);
-    if (!potion || potion.can_use === false) return;
+    if (!potion || potion.can_use === false || renderedChoiceId != null) return;
+    closeReference();
     selectedCard = null;
     selectedCardInstance = null;
     if (requiresPlayerTarget(potion) || (requiresEnemyTarget(potion) && isCombatState())) {
@@ -927,8 +1125,10 @@ function usePotion(slot) {
 function discardPotion(slot) {
     const potion = (state.player?.potions || []).find(p => p.slot === slot);
     if (!potion) return;
-    if (confirm(`Discard ${potion.name}?`))
+    if (confirm(`Discard ${potion.name}?`)) {
+        closeReference();
         send({ action: 'discard_potion', slot });
+    }
 }
 
 // --- Map ---
@@ -964,10 +1164,10 @@ function renderMap() {
     setActionBar('');
 }
 
-function renderMapBoard(nodes, travelable, votesByPoint) {
+function renderMapBoard(nodes, travelable, votesByPoint, map = state.map, readOnly = false) {
     if (!nodes.length) return '';
     const travelKeyToIndex = new Map(travelable.map((n, i) => [`${n.col},${n.row}`, n.index ?? i]));
-    const visitedKeys = (state.map?.visited || []).map(n => `${n.col},${n.row}`);
+    const visitedKeys = (map?.visited || []).map(n => `${n.col},${n.row}`);
     const visited = new Set(visitedKeys);
     const nextVisited = new Map(visitedKeys.slice(0, -1).map((key, i) => [key, visitedKeys[i + 1]]));
     const points = new Map();
@@ -1015,15 +1215,16 @@ function renderMapBoard(nodes, travelable, votesByPoint) {
                 const selectable = index !== undefined;
                 const label = node.name || titleCase(node.type);
                 const votes = selectable ? votesByPoint.get(key) : null;
-                const voters = votes?.filter(isSlotVote).map(vote => `Player ${vote.slot + 1}`);
+                const voters = votes?.filter(isSlotVote).map(vote => lobby?.slots?.find(s => s.slot === vote.slot)?.name || `Player ${vote.slot + 1}`);
                 const cap = ['ancient', 'boss'].includes(String(node.type).toLowerCase()) ? ' map-cap' : '';
-                return `<button class="map-cell${cap}${selectable ? ' travelable' : ''}${visited.has(key) ? ' visited' : ''}"
+                const tag = readOnly ? 'div' : 'button';
+                return `<${tag} class="map-cell${cap}${selectable ? ' travelable' : ''}${visited.has(key) ? ' visited' : ''}${visitedKeys.at(-1) === key ? ' current' : ''}"
                     style="left:${node.x / width * 100}%;top:${node.y / height * 100}%"
-                    ${selectable ? `onclick="chooseMapNode(${Number(index)})"` : 'disabled'}
+                    ${readOnly ? 'role="img"' : selectable ? `onclick="chooseMapNode(${Number(index)})"` : 'disabled'}
                     title="${attr(label)}" aria-label="${attr(voters?.length ? `${label}; votes: ${voters.join(', ')}` : label)}">
                     ${mapIcon(node.type)}
                     ${renderVoteBadges(votes)}
-                </button>`;
+                </${tag}>`;
             }).join('')}
         </div>
     `;
@@ -1199,7 +1400,7 @@ function renderCardReward() {
                 <div class="card ${ready ? 'playable' : 'unplayable'} ${attr(String(c.type || '').toLowerCase())}" ${cardFrameStyle(c)} data-reward-choice="${choice}"
                     ${ready ? `onclick="submitCardReward(this, {action:'select_card_reward',card_index:${Number(c.index ?? i)}})"` : 'aria-disabled="true"'}>
                     ${renderCardFace(c)}
-                    <div class="card-desc">${escapeHtml(c.description || '')}</div>
+                    <div class="card-desc">${renderDescription(c.description)}</div>
                 </div>
             `).join('')}
         </div>
@@ -1271,7 +1472,7 @@ function shopItemDescription(item) {
         item.is_stocked === false ? 'Sold out' : '',
         item.can_afford === false ? 'Need gold' : ''
     ].filter(Boolean).join(' / ');
-    return `${badges ? `<span class="choice-desc">${escapeHtml(badges)}</span>` : ''}${description ? `<span class="choice-desc">${escapeHtml(description)}</span>` : ''}`;
+    return `${badges ? `<span class="choice-desc">${renderDescription(badges)}</span>` : ''}${description ? `<span class="choice-desc">${renderDescription(description)}</span>` : ''}`;
 }
 
 // --- Selection Screens ---
@@ -1289,7 +1490,7 @@ function renderHandSelect() {
                 <div class="card playable ${c.selected ? 'selected' : ''} ${attr(String(c.type || '').toLowerCase())}" ${cardFrameStyle(c)} onclick="selectHandPromptCard(${Number(c.index ?? i)})">
                     ${renderCardFace(c)}
                     ${c.sly_eligible ? '<div class="subtle-line">Sly: plays when discarded</div>' : ''}
-                    <div class="card-desc">${escapeHtml(c.description || '')}</div>
+                    <div class="card-desc">${renderDescription(c.description)}</div>
                     ${renderPickerPreview(c.preview)}
                 </div>
             `).join('')}
@@ -1329,7 +1530,7 @@ function renderCardSelect() {
             ${cards.map((c, i) => `
                 <div class="card playable ${c.selected ? 'selected' : ''} ${attr(String(c.type || '').toLowerCase())}" ${cardFrameStyle(c)} onclick="send({action:'select_card',index:${Number(c.index ?? i)}})">
                     ${renderCardFace(c)}
-                    <div class="card-desc">${escapeHtml(c.description || '')}</div>
+                    <div class="card-desc">${renderDescription(c.description)}</div>
                     ${renderPickerPreview(c.preview)}
                 </div>
             `).join('')}
@@ -1345,7 +1546,7 @@ function renderPickerPreview(preview) {
     if (!preview) return '';
     return `<div class="card-preview"><strong>Preview: ${escapeHtml(preview.name)}</strong>
         ${preview.cost == null ? '' : ` (${escapeHtml(preview.cost)} energy)`}
-        <div>${escapeHtml(preview.description || '')}</div>
+        <div>${renderDescription(preview.description)}</div>
         ${preview.effect ? `<div>${escapeHtml(preview.effect)}: ${escapeHtml(preview.effect_description || '')}</div>` : ''}
         ${preview.options?.length ? `<div class="preview-options">Possible results: ${preview.options.map(c => escapeHtml(c.name)).join(', ')}</div>` : ''}</div>`;
 }
@@ -1376,7 +1577,7 @@ function renderSmallCard(c) {
     return `
         <div class="small-card">
             <strong>${art('card', c.id, 'compact-art')}${escapeHtml(c.name)}</strong>
-            <p>${escapeHtml(c.description || '')}</p>
+            <p>${renderDescription(c.description)}</p>
         </div>
     `;
 }
@@ -1392,7 +1593,7 @@ function renderRelicSelect() {
                 <button class="btn choice relic-choice" onclick="send({action:'select_relic',index:${Number(r.index ?? i)}})">
                     <span>${art('relic', r.id, 'choice-art')}${escapeHtml(r.name)}</span>
                     <span class="choice-desc">${escapeHtml(r.rarity || '')}</span>
-                    <span class="choice-desc">${escapeHtml(r.description || '')}</span>
+                    <span class="choice-desc">${renderDescription(r.description)}</span>
                 </button>
             `).join('')}
         </div>
@@ -1409,8 +1610,8 @@ function renderPlayerSelect() {
         <div class="choices">
             ${players.map((p, i) => `
                 <button class="btn choice" onclick="send({action:'select_player',index:${Number(p.index ?? i)}})">
-                    <span>${escapeHtml(p.character || `Player ${Number(p.index ?? i) + 1}`)}</span>
-                    <span class="choice-desc">${escapeHtml(`${p.hp ?? '?'}/${p.max_hp ?? '?'} HP`)}</span>
+                    <span>${escapeHtml(p.name || p.character || `Player ${Number(p.index ?? i) + 1}`)}${String(p.id) === String(state.player_id) ? ' (you)' : ''}</span>
+                    <span class="choice-desc">${escapeHtml(p.character || '')} · ${escapeHtml(`${p.hp ?? '?'}/${p.max_hp ?? '?'} HP`)}</span>
                 </button>
             `).join('')}
         </div>
@@ -1466,7 +1667,7 @@ function renderCrystalSphere() {
         </div>
         ${sphere.revealed_items?.length ? `<div class="subtle-line">Revealed: ${escapeHtml(sphere.revealed_items.map(i => itemShortName(i.item_type)).join(', '))}</div>` : ''}
     `);
-    setActionBar(sphere.can_proceed ? `<button class="btn" onclick="send({action:'crystal_sphere_proceed'})">Proceed</button>` : '');
+    setActionBar(sphere.can_proceed ? `<button class="btn" onclick="send({action:'crystal_sphere_proceed'})">${escapeHtml(sphere.proceed_label || 'Proceed')}</button>` : '');
 }
 
 function itemShortName(name) {

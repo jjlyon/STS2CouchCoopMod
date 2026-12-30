@@ -1,4 +1,5 @@
 using Godot;
+using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Saves;
 
@@ -35,6 +36,12 @@ internal sealed class PhoneArt
         Add("ui/floor", ui + "top_bar/top_bar_floor.png");
         Add("ui/energy", ui + "card/energy_colorless.png");
         Add("ui/star", "images/packed/sprite_fonts/star_icon.png");
+        Add("ui/star-cost", "images/ui/combat/energy_star.png");
+        foreach (var color in new[] { "colorless", "ironclad", "silent", "regent", "necrobinder", "defect", "fool", "watcher" })
+        {
+            _catalog.TryAdd($"energy/{color}", new Source(EnergyIconHelper.GetPath(color), 96));
+            Add($"energy-inline/{color}", $"images/packed/sprite_fonts/{color}_energy_icon.png", 64);
+        }
         Add("ui/block", "images/ui/combat/block.png");
         const string intents = "images/packed/intents/";
         for (var tier = 1; tier <= 5; tier++)
